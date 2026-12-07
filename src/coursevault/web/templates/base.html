@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}CourseVault{% endblock %}</title>
+<style>
+ body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:#1d2433;background:#f6f7fb}
+ header{background:#1b3a6b;color:#fff;padding:12px 24px;display:flex;gap:24px;align-items:center}
+ header a{color:#fff;text-decoration:none;font-weight:600} header form{margin-left:auto;display:flex;gap:8px}
+ main{max-width:1100px;margin:24px auto;padding:0 24px}
+ .card{background:#fff;border-radius:8px;padding:16px 20px;margin-bottom:16px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+ table{width:100%;border-collapse:collapse} td,th{padding:6px 8px;border-bottom:1px solid #eceef3;text-align:left;font-size:14px}
+ .tag{font-size:12px;padding:2px 6px;border-radius:4px;background:#e8eefc} .removed{background:#fde8e8} .too_large{background:#fff4d6}
+ .muted{color:#6b7280;font-size:13px} button{background:#1b3a6b;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}
+ input{padding:6px 8px;border:1px solid #cbd2e0;border-radius:6px}
+</style></head><body>
+<header><a href="/">CourseVault</a>
+<form action="/search"><input name="q" placeholder="Search files and PDF text" value="{{ q or '' }}"><button>Search</button></form>
+<form method="post" action="/scan"><button>Scan now</button></form></header>
+<main>{% block content %}{% endblock %}</main></body></html>

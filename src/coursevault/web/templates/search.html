@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block content %}
+<h1>Search: {{ q }}</h1><div class="card"><table>
+{% for f in results %}<tr><td><a href="/file?course_id={{ f.course_id }}&key={{ f.file_key|urlencode }}">{{ f.filename }}</a></td><td class="muted">{{ f.course_name }}</td></tr>
+{% else %}<tr><td class="muted">No matches (type at least 2 characters).</td></tr>{% endfor %}</table></div>{% endblock %}

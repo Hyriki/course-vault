@@ -1,0 +1,14 @@
+[
+  {"id": 1, "name": "General", "section": 0, "modules": [
+    {"id": 501, "name": "Course outline", "modname": "resource", "contents": [
+      {"type": "file", "filename": "Intro.pdf", "filepath": "/", "filesize": 11, "fileurl": "https://lms.example/webservice/pluginfile.php/1/mod_resource/content/1/Intro.pdf?forcedownload=1", "timemodified": 1755860450, "mimetype": "application/pdf"}]},
+    {"id": 502, "name": "Forum", "modname": "forum"}
+  ]},
+  {"id": 2, "name": "Week 1", "section": 1, "modules": [
+    {"id": 601, "name": "Lab materials", "modname": "folder", "contents": [
+      {"type": "file", "filename": "lab1.zip", "filepath": "/labs/", "filesize": 7, "fileurl": "https://lms.example/webservice/pluginfile.php/2/mod_folder/content/0/labs/lab1.zip", "timemodified": 1756000000, "mimetype": "application/zip"},
+      {"type": "url", "filename": "link", "fileurl": "https://example.com"}]},
+    {"id": 602, "name": "Recording", "modname": "resource", "contents": [
+      {"type": "file", "filename": "huge.mp4", "filepath": "/", "filesize": 999999999999, "fileurl": "https://lms.example/x/huge.mp4", "timemodified": 1756000001, "mimetype": "video/mp4"}]}
+  ]}
+]

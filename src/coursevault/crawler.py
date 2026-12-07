@@ -1,0 +1,99 @@
+"""Crawler: a one-off Fargate task (scheduled by EventBridge Scheduler, or started by "Scan now").
+
+Lists my courses, compares every file with DynamoDB, and queues new/changed files for download.
+"""
+import json
+import re
+import sys
+import time
+import uuid
+
+import boto3
+
+from .config import moodle_token, settings
+from .diff import plan_course
+from .log import log_event, log_exception, utc_now
+from .moodle import Moodle, TokenInvalid
+from .store import Store
+
+
+def run(moodle: Moodle, store: Store, sqs, queue_url: str, sns=None, topic_arn: str = "",
+        course_filter: str = "", max_bytes: int = 5 * 1024**3) -> dict:
+    scan_id = utc_now() + "-" + uuid.uuid4().hex[:6]
+    started = time.monotonic()
+    totals = {"courses": 0, "new": 0, "changed": 0, "unchanged": 0, "removed": 0, "skipped": 0}
+    me = moodle.site_info()
+    courses = moodle.courses(me["userid"])
+    if course_filter:
+        courses = [c for c in courses if re.search(course_filter, c.get("fullname", ""), re.I)]
+    log_event("scan_started", scan_id=scan_id, courses=len(courses), user=me.get("username"))
+
+    for course in courses:
+        try:
+            remote = moodle.files_in_course(course)
+        except TokenInvalid:
+            raise
+        except Exception:
+            log_exception("course_failed", course_id=course["id"])
+            continue
+        stored = store.files_in_course(course["id"])
+        first_time = not stored  # first scan of a course = backfill, do not email for every file
+        plan = plan_course(remote, stored, max_bytes)
+        batch = []
+        for change, files in (("NEW", plan.new), ("CHANGED", plan.changed)):
+            for f in files:
+                msg = f.to_message()
+                store.upsert_seen(msg, scan_id, "queued")
+                batch.append({**msg, "change": change, "scan_id": scan_id, "notify": not first_time})
+        for f in plan.unchanged:
+            store.upsert_seen(f.to_message(), scan_id, "archived")
+        for f in plan.skipped:
+            store.upsert_seen(f.to_message(), scan_id, "too_large")
+        for item in plan.removed:
+            store.mark_removed(course["id"], item["file_key"], scan_id)
+        _send(sqs, queue_url, batch)
+        store.put_course(course["id"], course.get("fullname", str(course["id"])), scan_id)
+        counts = {k: len(getattr(plan, k)) for k in ("new", "changed", "unchanged", "removed", "skipped")}
+        for k, v in counts.items():
+            totals[k] += v
+        totals["courses"] += 1
+        log_event("course_scanned", scan_id=scan_id, course_id=course["id"], **counts)
+
+    totals["seconds"] = round(time.monotonic() - started, 1)
+    store.put_scan(scan_id, status="ok", finished_at=utc_now(), **totals)
+    log_event("scan_finished", scan_id=scan_id, **totals)
+    if sns and topic_arn and (totals["changed"] or totals["removed"]):
+        sns.publish(TopicArn=topic_arn, Subject="[CourseVault] scan finished",
+                    Message=json.dumps(totals, indent=2))
+    return totals
+
+
+def _send(sqs, queue_url: str, messages: list[dict]):
+    for i in range(0, len(messages), 10):
+        chunk = messages[i:i + 10]
+        sqs.send_message_batch(QueueUrl=queue_url, Entries=[
+            {"Id": str(n), "MessageBody": json.dumps(m)} for n, m in enumerate(chunk)])
+
+
+def main() -> int:
+    s = settings()
+    sns = boto3.client("sns")
+    store = Store(s.table)
+    try:
+        run(Moodle(s.moodle_url, moodle_token(s), s.request_interval), store, boto3.client("sqs"),
+            s.download_queue_url, sns, s.topic_arn, s.course_filter, s.max_file_bytes)
+        return 0
+    except TokenInvalid as e:
+        # Metric filter on this event raises the "token invalid" alarm.
+        log_event("token_invalid", error=str(e))
+        if s.topic_arn:
+            sns.publish(TopicArn=s.topic_arn, Subject="[CourseVault] Moodle token expired",
+                        Message="Run tools/get_token.py again to store a new token.")
+        return 2
+    except Exception:
+        log_exception("scan_failed")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,86 @@
+variable "region" {
+  type    = string
+  default = "ap-southeast-2" # the AWS project's selected Region (Sydney)
+}
+
+variable "name" {
+  type    = string
+  default = "coursevault"
+}
+
+variable "image_tag" {
+  description = "Image tag in ECR to deploy (git short sha). Set by CI or tools/build-and-push.sh."
+  type        = string
+  default     = "latest"
+}
+
+variable "cpu_architecture" {
+  description = "ARM64 (Graviton, ~20% cheaper) or X86_64. Must match how the images were built."
+  type        = string
+  default     = "ARM64"
+}
+
+variable "moodle_url" {
+  type    = string
+  default = "https://lms.hcmut.edu.vn"
+}
+
+variable "course_filter" {
+  description = "Regex on course full name; empty archives every enrolled course."
+  type        = string
+  default     = ""
+}
+
+variable "max_file_bytes" {
+  type    = number
+  default = 5368709120 # 5 GiB
+}
+
+variable "scan_schedule" {
+  type    = string
+  default = "rate(6 hours)"
+}
+
+variable "allowed_cidrs" {
+  description = "IP ranges allowed to reach the web app (your home / campus IPs, e.g. [\"1.2.3.4/32\"])."
+  type        = list(string)
+}
+
+variable "notify_email" {
+  description = "Email for new-file and alarm notifications (confirm the subscription email from AWS)."
+  type        = string
+  default     = ""
+}
+
+variable "downloader_max_tasks" {
+  type    = number
+  default = 5
+}
+
+variable "media_max_tasks" {
+  type    = number
+  default = 2
+}
+
+variable "media_ephemeral_gib" {
+  description = "Task disk for the media processor (21-200 GiB). Lecture videos need room for source + output."
+  type        = number
+  default     = 60
+}
+
+variable "github_repo" {
+  description = "owner/repo allowed to deploy through GitHub Actions OIDC. Empty disables the CI role."
+  type        = string
+  default     = "Hyriki/course-vault"
+}
+
+variable "create_github_oidc_provider" {
+  description = "Set false if the account already has the token.actions.githubusercontent.com provider."
+  type        = bool
+  default     = true
+}
+
+variable "monthly_budget_usd" {
+  type    = number
+  default = 20
+}
