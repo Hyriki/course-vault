@@ -50,7 +50,8 @@ def healthz():
 @app.get("/")
 def home(request: Request, user=Depends(require_user), store: Store = Depends(get_store)):
     return templates.TemplateResponse(request, "home.html", {
-        "courses": store.courses(), "recent": store.recent_versions(30), "scans": store.scans(5)})
+        "courses": store.courses(), "recent": store.recent_versions(30), "scans": store.scans(5),
+        "watching": store.continue_watching(user)})
 
 
 @app.get("/course/{course_id}")
@@ -69,6 +70,28 @@ def file_history(request: Request, course_id: int, key: str, user=Depends(requir
     if not current:
         raise HTTPException(404)
     return templates.TemplateResponse(request, "file.html", {"file": current, "versions": store.versions(key)})
+
+
+@app.get("/watch")
+def watch(request: Request, course_id: int, key: str, sk: str | None = None, user=Depends(require_user),
+          store: Store = Depends(get_store)):
+    """Player page. The video bytes come from the separate stream service (/stream/*), not from this one."""
+    current = store.get_file(course_id, key)
+    versions = store.versions(key)
+    if not current or not versions:
+        raise HTTPException(404)
+    version = next((v for v in versions if v["sk"] == sk), versions[0])
+    if version.get("hls_key"):
+        sha = version["hls_key"].split("/")[1]
+        source = {"type": "hls", "url": f"/stream/hls/{sha}/index.m3u8"}
+    elif version.get("preview_key"):
+        source = {"type": "mp4", "url": f"/stream/object/{version['preview_key']}"}
+    elif str(current.get("mimetype", "")).startswith("video/"):
+        source = {"type": "mp4", "url": f"/stream/object/{version['s3_key']}?v={version.get('s3_version', '')}"}
+    else:
+        raise HTTPException(400, "Not a video")
+    return templates.TemplateResponse(request, "watch.html", {
+        "file": current, "version": version, "source": source, "course_id": course_id})
 
 
 @app.get("/download")

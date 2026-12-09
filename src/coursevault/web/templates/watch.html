@@ -1,0 +1,35 @@
+{% extends "base.html" %}{% block title %}{{ file.filename }} · CourseVault{% endblock %}{% block content %}
+<h1>{{ file.filename }}</h1>
+<p class="muted">{{ file.course_name }} › {{ file.section }} · version archived {{ version.archived_at }}
+{% if version.duration_seconds %} · {{ (version.duration_seconds // 60)|int }} min{% endif %}
+· streamed by the Fargate stream service ({{ source.type|upper }})</p>
+<video id="player" controls preload="metadata" style="width:100%;max-height:70vh;background:#000"
+  {% if version.thumb_key %}poster="/stream/object/{{ version.thumb_key }}"{% endif %}></video>
+<p class="muted" id="resume"></p>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script>
+const video = document.getElementById('player');
+const src = {{ source|tojson }};
+const fileKey = {{ file.file_key|tojson }};
+if (src.type === 'hls' && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls && Hls.isSupported()) {
+  const hls = new Hls({xhrSetup: x => { x.withCredentials = true; }});
+  hls.loadSource(src.url); hls.attachMedia(video);
+} else { video.src = src.url; }
+fetch('/stream/progress?file_key=' + encodeURIComponent(fileKey)).then(r => r.json()).then(p => {
+  if (p.position > 5) {
+    video.addEventListener('loadedmetadata', () => { video.currentTime = p.position; }, {once: true});
+    document.getElementById('resume').textContent = 'Resuming at ' + Math.floor(p.position / 60) + ' min';
+  }
+});
+let last = 0;
+function save() {
+  if (Math.abs(video.currentTime - last) < 5) return;
+  last = video.currentTime;
+  fetch('/stream/progress', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+    file_key: fileKey, position: video.currentTime, duration: video.duration || null,
+    filename: {{ file.filename|tojson }}, course_id: {{ course_id }}})});
+}
+video.addEventListener('timeupdate', () => { if (Math.floor(video.currentTime) % 10 === 0) save(); });
+video.addEventListener('pause', save);
+</script>
+{% endblock %}

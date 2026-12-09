@@ -86,6 +86,13 @@ resource "aws_cloudwatch_dashboard" "main" {
         ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", aws_lb.web.arn_suffix, { stat = "p95", yAxis = "right" }],
         ["ECS/ContainerInsights", "RunningTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", "web", { stat = "Maximum" }],
     ] } },
+    { type = "metric", x = 0, y = 18, width = 24, height = 6, properties = {
+      title = "Stream service: requests, bytes out, tasks", region = var.region, period = 60,
+      metrics = [
+        ["AWS/ApplicationELB", "RequestCount", "TargetGroup", aws_lb_target_group.stream.arn_suffix, "LoadBalancer", aws_lb.web.arn_suffix, { stat = "Sum" }],
+        ["AWS/ApplicationELB", "ProcessedBytes", "LoadBalancer", aws_lb.web.arn_suffix, { stat = "Sum", yAxis = "right" }],
+        ["ECS/ContainerInsights", "RunningTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", "stream", { stat = "Maximum" }],
+    ] } },
     { type = "log", x = 0, y = 12, width = 24, height = 6, properties = {
       title = "Crawler runs", region = var.region,
     query = "SOURCE '${aws_cloudwatch_log_group.svc["crawler"].name}' | filter event = 'scan_finished' | fields @timestamp, courses, new, changed, removed, skipped, seconds | sort @timestamp desc | limit 20" } },

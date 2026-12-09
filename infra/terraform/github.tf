@@ -44,7 +44,7 @@ resource "aws_iam_role_policy" "deploy" {
       Resource = [for r in aws_ecr_repository.repo : r.arn] },
       { Effect = "Allow", Action = ["ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition", "ecs:DescribeServices", "ecs:UpdateService"], Resource = "*" },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.execution.arn, aws_iam_role.web.arn,
-      aws_iam_role.crawler.arn, aws_iam_role.downloader.arn, aws_iam_role.media.arn] },
+      aws_iam_role.crawler.arn, aws_iam_role.downloader.arn, aws_iam_role.media.arn, aws_iam_role.stream.arn] },
     ]
   })
 }

@@ -6,7 +6,7 @@
 set -euo pipefail
 TAG="$1"; NAME="${NAME:-coursevault}"; REGION="${AWS_REGION:-ap-southeast-2}"
 export AWS_REGION="$REGION"
-for family in web crawler downloader media; do
+for family in web stream crawler downloader media; do
   repo="${NAME}-app"; [ "$family" = media ] && repo="${NAME}-media"
   td=$(aws ecs describe-task-definition --task-definition "${NAME}-${family}" --query taskDefinition --output json)
   new=$(echo "$td" | jq --arg tag "$TAG" --arg repo "$repo" '
@@ -18,5 +18,5 @@ for family in web crawler downloader media; do
     aws ecs update-service --cluster "$NAME" --service "$family" --task-definition "$arn" --query service.serviceName --output text
   fi
 done
-aws ecs wait services-stable --cluster "$NAME" --services web
-echo "web is stable on ${TAG}"
+aws ecs wait services-stable --cluster "$NAME" --services web stream
+echo "web and stream are stable on ${TAG}"

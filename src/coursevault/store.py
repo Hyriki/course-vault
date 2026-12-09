@@ -131,3 +131,17 @@ class Store:
                 break
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
         return items[:limit]
+
+    # ---- watch progress (streaming service) -----------------------------
+    def save_progress(self, user: str, file_key: str, position: float, duration: float | None, **fields):
+        item = {"pk": f"WATCH#{user}", "sk": file_key, "type": "watch", "position": position,
+                "duration": duration, "updated_at": utc_now(), **fields}
+        self.table.put_item(Item=_clean(item))
+
+    def get_progress(self, user: str, file_key: str) -> dict | None:
+        return self.table.get_item(Key={"pk": f"WATCH#{user}", "sk": file_key}).get("Item")
+
+    def continue_watching(self, user: str, limit: int = 10) -> list[dict]:
+        items = self.table.query(KeyConditionExpression=Key("pk").eq(f"WATCH#{user}"))["Items"]
+        items = [i for i in items if not i.get("duration") or float(i["position"]) < 0.95 * float(i["duration"])]
+        return sorted(items, key=lambda i: i["updated_at"], reverse=True)[:limit]

@@ -4,5 +4,5 @@
 {% for f in files %}<tr><td><a href="/file?course_id={{ course_id }}&key={{ f.file_key|urlencode }}">{{ f.filename }}</a>
 <div class="muted">{{ f.module_name }}</div></td><td><span class="tag {{ f.status }}">{{ f.status }}</span></td>
 <td class="muted">{{ f.archived_size or f.remote_size }} bytes</td>
-<td>{% if f.current_s3_key %}<a href="/download?key={{ f.current_s3_key|urlencode }}&version={{ f.current_s3_version }}">download</a>{% endif %}</td></tr>
+<td>{% if f.current_s3_key and f.mimetype.startswith('video/') %}<a href="/watch?course_id={{ course_id }}&key={{ f.file_key|urlencode }}">watch</a> · {% endif %}{% if f.current_s3_key %}<a href="/download?key={{ f.current_s3_key|urlencode }}&version={{ f.current_s3_version }}">download</a>{% endif %}</td></tr>
 {% endfor %}</table></div>{% endfor %}{% endblock %}

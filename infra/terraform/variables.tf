@@ -84,3 +84,8 @@ variable "monthly_budget_usd" {
   type    = number
   default = 20
 }
+
+variable "stream_max_tasks" {
+  type    = number
+  default = 3
+}

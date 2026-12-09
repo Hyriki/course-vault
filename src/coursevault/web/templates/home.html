@@ -1,4 +1,7 @@
 {% extends "base.html" %}{% block content %}
+{% if watching %}<div class="card"><h2>Continue watching</h2><table>
+{% for w in watching %}<tr><td><a href="/watch?course_id={{ w.course_id }}&key={{ w.sk|urlencode }}">{{ w.filename or w.sk }}</a></td>
+<td class="muted">{{ (w.position // 60)|int }} min{% if w.duration %} of {{ (w.duration // 60)|int }}{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
 <div class="card"><h2>What's new</h2><table><tr><th>File</th><th>Course</th><th>Change</th><th>Archived</th></tr>
 {% for v in recent %}<tr><td><a href="/file?course_id={{ v.course_id }}&key={{ v.file_key|urlencode }}">{{ v.filename }}</a></td>
 <td>{{ v.course_name }}</td><td><span class="tag">{{ v.change }}</span></td><td class="muted">{{ v.archived_at }}</td></tr>

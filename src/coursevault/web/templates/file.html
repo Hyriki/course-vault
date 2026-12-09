@@ -5,5 +5,5 @@
 <div class="card"><h2>Versions</h2><table><tr><th>Archived</th><th>Moodle time</th><th>Size</th><th>SHA-256</th><th></th></tr>
 {% for v in versions %}<tr><td>{{ v.archived_at }}</td><td class="muted">{{ v.timemodified }}</td><td>{{ v.size }}</td>
 <td class="muted">{{ v.sha256[:12] }}</td><td><a href="/download?key={{ v.s3_key|urlencode }}&version={{ v.s3_version }}">download</a>
-{% if v.preview_key %} · <a href="/download?key={{ v.preview_key|urlencode }}">480p preview</a>{% endif %}</td></tr>{% endfor %}</table></div>
+{% if v.hls_key or v.preview_key or file.mimetype.startswith('video/') %} · <a href="/watch?course_id={{ file.course_id }}&key={{ file.file_key|urlencode }}&sk={{ v.sk|urlencode }}">watch</a>{% endif %}</td></tr>{% endfor %}</table></div>
 {% endblock %}

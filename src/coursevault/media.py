@@ -46,12 +46,27 @@ class MediaProcessor:
     def _video(self, src: str, tmp: str, prefix: str) -> dict:
         preview, thumb = os.path.join(tmp, "preview.mp4"), os.path.join(tmp, "thumb.jpg")
         _run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vf", "scale=-2:480", "-c:v", "libx264",
-              "-preset", "veryfast", "-crf", "28", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", preview])
+              "-preset", "veryfast", "-crf", "28",
+              # keyframe every 2 s: clean 6 s HLS segments and fast seeking
+              "-force_key_frames", "expr:gte(t,n_forced*2)",
+              "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", preview])
         _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "00:00:05", "-i", src, "-frames:v", "1",
               "-vf", "scale=480:-2", thumb])
+        # HLS for the streaming service: remux the preview into 6-second segments (no second encode).
+        hls_dir = os.path.join(tmp, "hls")
+        os.makedirs(hls_dir)
+        _run(["ffmpeg", "-y", "-loglevel", "error", "-i", preview, "-c", "copy", "-f", "hls", "-hls_time", "6",
+              "-hls_playlist_type", "vod", "-hls_segment_filename", os.path.join(hls_dir, "seg_%05d.ts"),
+              os.path.join(hls_dir, "index.m3u8")])
         self.s3.upload_file(preview, self.bucket, f"{prefix}/preview.mp4", ExtraArgs={"ContentType": "video/mp4"})
         self.s3.upload_file(thumb, self.bucket, f"{prefix}/thumb.jpg", ExtraArgs={"ContentType": "image/jpeg"})
+        for name in sorted(os.listdir(hls_dir)):
+            ctype = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
+            self.s3.upload_file(os.path.join(hls_dir, name), self.bucket, f"{prefix}/hls/{name}",
+                                ExtraArgs={"ContentType": ctype})
+        duration = _probe_duration(src)
         return {"preview_key": f"{prefix}/preview.mp4", "thumb_key": f"{prefix}/thumb.jpg",
+                "hls_key": f"{prefix}/hls/index.m3u8", "duration_seconds": duration,
                 "preview_bytes": os.path.getsize(preview)}
 
     def _pdf(self, src: str, msg: dict) -> dict:
@@ -59,6 +74,14 @@ class MediaProcessor:
         snippet = " ".join(text.split())[:SEARCH_TEXT_LIMIT]
         self.store.set_current(msg["course_id"], msg["key"], search_text=snippet.lower())
         return {"text_chars": len(text)}
+
+
+def _probe_duration(path: str):
+    try:
+        out = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture=True)
+        return round(float(out.strip()), 1)
+    except (PermanentError, ValueError):
+        return None
 
 
 def _run(cmd: list[str], capture: bool = False) -> str:
