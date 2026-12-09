@@ -73,36 +73,80 @@ logs every view in one place, and is the comparison point for the seminar. It co
 | `tools/build-and-push.sh`, `tools/deploy.sh` | Build/push images from a Mac, roll out a tag |
 | `.github/workflows/` | CI (tests, terraform validate) and Deploy (OIDC → ECR → ECS) |
 
-## Run the tests
+## How to run it
+
+### 0. What you need (once)
+- macOS with **Docker Desktop**, **AWS CLI v2**, **Terraform ≥ 1.6**, **Python 3.12**
+- AWS CLI signed in to the project: `aws login --region ap-southeast-2` (check: `aws sts get-caller-identity`)
+- Your HCMUT account (for the one-time Moodle login)
 
 ```bash
+git clone https://github.com/Hyriki/course-vault && cd course-vault
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest -q
 ```
 
-## Deploy (first time, ~30 min)
+### 1. Run the tests (no AWS needed)
+```bash
+python -m pytest -q          # 13 tests; the media test also needs `brew install ffmpeg`
+```
 
-Everything goes to the AWS project's Region, **ap-southeast-2 (Sydney)**. Needs AWS CLI signed in, Docker Desktop, Terraform ≥ 1.6.
-
+### 2. Deploy to AWS (first time, ~30 min)
 ```bash
 cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars        # put your IP and email in it
+cp terraform.tfvars.example terraform.tfvars     # put your IP (curl -s https://checkip.amazonaws.com) and email in it
 terraform init
-terraform apply -target=aws_ecr_repository.repo      # 1. image repositories first
-cd ../.. && tools/build-and-push.sh                  # 2. build ARM64 images on the Mac and push
-cd infra/terraform && terraform apply -var image_tag=$(git rev-parse --short HEAD)   # 3. everything else
-cd ../.. && pip install playwright boto3 && playwright install chromium
-python tools/get_token.py                            # 4. log in once; token goes to Secrets Manager
-aws ecs run-task ...  # or open the web app and press "Scan now"
+terraform apply -target=aws_ecr_repository.repo  # a) image repositories first
+cd ../..
+tools/build-and-push.sh                          # b) build ARM64 images on the Mac, push to ECR (tag = git commit)
+cd infra/terraform
+terraform apply -var image_tag=$(git rev-parse --short HEAD)   # c) everything else
+cd ../..
+```
+Confirm the "AWS Notification - Subscription Confirmation" email.
+
+### 3. Store the Moodle token (once, and again when it expires)
+```bash
+pip install playwright && playwright install chromium
+python tools/get_token.py        # a browser opens: log in with HCMUT; the token goes straight to Secrets Manager
 ```
 
-- Web app: `terraform output web_url`, user `me`, password:
-  `aws secretsmanager get-secret-value --secret-id coursevault/app-password --query SecretString --output text`
-- Confirm the SNS subscription email AWS sends you.
-- CI/CD: set repository variables `AWS_DEPLOY_ROLE_ARN` (= `terraform output deploy_role_arn`) and
-  `DEPLOY_ENABLED=true`. After that every push to `main` that passes CI is built and rolled out.
-  When you run `terraform apply` later, pass the deployed tag: `-var image_tag=<tag>`.
+### 4. Use it
+```bash
+cd infra/terraform
+terraform output web_url                         # open it in the browser, user: me
+aws secretsmanager get-secret-value --secret-id coursevault/app-password --query SecretString --output text
+```
+Press **Scan now** for the first full archive (or wait for the 6-hourly schedule). Watch it work in the
+CloudWatch dashboard (`terraform output dashboard`): the download queue fills, downloader tasks scale up, files appear.
+
+Without the web app, start a scan from the terminal:
+```bash
+aws ecs run-task --cluster coursevault --launch-type FARGATE --task-definition coursevault-crawler \
+  --network-configuration "awsvpcConfiguration={subnets=[$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true \
+  --query 'Subnets[0].SubnetId' --output text)],securityGroups=[$(aws ec2 describe-security-groups --group-names coursevault-workers \
+  --query 'SecurityGroups[0].GroupId' --output text)],assignPublicIp=ENABLED}"
+```
+
+### 5. Run pieces on your laptop against the deployed AWS resources (for development)
+```bash
+export AWS_REGION=ap-southeast-2 PYTHONPATH=src TABLE_NAME=coursevault
+export ARCHIVE_BUCKET=$(terraform -chdir=infra/terraform output -raw archive_bucket)
+export DOWNLOAD_QUEUE_URL=$(aws sqs get-queue-url --queue-name coursevault-download --query QueueUrl --output text)
+export PROCESS_QUEUE_URL=$(aws sqs get-queue-url --queue-name coursevault-process --query QueueUrl --output text)
+export APP_PASSWORD=dev                          # local web login: me / dev
+
+python -m coursevault.crawler                    # one scan (reads the token from Secrets Manager)
+python -m coursevault.downloader                 # worker loop, Ctrl+C to stop
+uvicorn coursevault.web.app:app --port 8080      # web app on http://localhost:8080
+uvicorn coursevault.stream:app --port 8081       # stream service (in AWS the ALB serves both on one address)
+```
+
+### 6. Deploy changes
+- Automatic: set repository variables `AWS_DEPLOY_ROLE_ARN` (= `terraform output deploy_role_arn`) and
+  `DEPLOY_ENABLED=true`. Every push to `main` that passes CI is built and rolled out.
+- Manual: `tools/build-and-push.sh && tools/deploy.sh $(git rev-parse --short HEAD)`.
+- When you run `terraform apply` later, pass the deployed tag: `-var image_tag=<tag>`.
 
 ## Cost and clean-up
 
