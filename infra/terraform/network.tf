@@ -14,13 +14,14 @@ data "aws_subnets" "public" {
 
 resource "aws_security_group" "alb" {
   name        = "${var.name}-alb"
-  description = "CourseVault ALB: HTTP from allowed IPs only"
+  description = "CourseVault ALB: HTTP from CloudFront only"
   vpc_id      = data.aws_vpc.default.id
+  # Only CloudFront's origin-facing addresses reach the ALB; users come in over HTTPS through CloudFront.
   ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = var.allowed_cidrs
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront.id]
   }
   egress {
     from_port   = 0
@@ -58,4 +59,8 @@ resource "aws_security_group" "workers" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
+}
+
+data "aws_ec2_managed_prefix_list" "cloudfront" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
 }

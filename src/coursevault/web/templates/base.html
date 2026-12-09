@@ -11,8 +11,14 @@
  .tag{font-size:12px;padding:2px 6px;border-radius:4px;background:#e8eefc} .removed{background:#fde8e8} .too_large{background:#fff4d6}
  .muted{color:#6b7280;font-size:13px} button{background:#1b3a6b;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}
  input{padding:6px 8px;border:1px solid #cbd2e0;border-radius:6px}
+ .narrow{max-width:420px;margin:40px auto} .narrow label{display:block;margin:12px 0 4px;font-size:14px} .narrow input{width:100%;box-sizing:border-box}
+ .error{background:#fde8e8;padding:8px 12px;border-radius:6px} .note{background:#fff4d6;padding:8px 12px;border-radius:6px}
+ code{background:#eef1f7;padding:1px 4px;border-radius:4px;word-break:break-all} ol li{margin-bottom:8px}
 </style></head><body>
 <header><a href="/">CourseVault</a>
+{% if user %}<a href="/connect" style="font-weight:400">LMS link</a>
 <form action="/search"><input name="q" placeholder="Search files and PDF text" value="{{ q or '' }}"><button>Search</button></form>
-<form method="post" action="/scan"><button>Scan now</button></form></header>
+<form method="post" action="/scan" style="margin-left:0"><button>Scan now</button></form>
+<form method="post" action="/logout" style="margin-left:0"><button title="Signed in as {{ user }}">Log out {{ user }}</button></form>
+{% else %}<span style="margin-left:auto"><a href="/login">Log in</a> · <a href="/signup">Sign up</a></span>{% endif %}</header>
 <main>{% block content %}{% endblock %}</main></body></html>

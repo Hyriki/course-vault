@@ -25,8 +25,28 @@ resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.web.arn
   port              = 80
   protocol          = "HTTP"
+  # Anything that did not come through our CloudFront distribution is refused.
   default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Use the CloudFront address"
+      status_code  = "403"
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "web" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 20
+  action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.web.arn
+  }
+  condition {
+    http_header {
+      http_header_name = "X-Origin-Verify"
+      values           = [random_password.origin.result]
+    }
   }
 }

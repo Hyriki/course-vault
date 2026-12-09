@@ -9,6 +9,8 @@ from moto import mock_aws
 os.environ.setdefault("AWS_DEFAULT_REGION", "ap-southeast-2")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
+os.environ.setdefault("COURSEVAULT_DEV", "1")   # dev session secret
+os.environ.setdefault("COOKIE_SECURE", "0")     # TestClient talks plain http
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -34,7 +36,17 @@ def aws():
         sqs = boto3.client("sqs")
         dl = sqs.create_queue(QueueName="download")["QueueUrl"]
         pr = sqs.create_queue(QueueName="process")["QueueUrl"]
-        yield {"ddb": ddb, "s3": s3, "sqs": sqs, "download": dl, "process": pr}
+        sm = boto3.client("secretsmanager")
+        yield {"ddb": ddb, "s3": s3, "sqs": sqs, "download": dl, "process": pr, "sm": sm}
+
+
+def login(client, accounts, username="alice", password="correct horse 1", invite=None):
+    """Sign up (with a fresh invite) and log in through the real forms. Returns the client."""
+    code = invite or accounts.create_invite()
+    r = client.post("/signup", data={"username": username, "password": password, "invite": code},
+                    follow_redirects=False)
+    assert r.status_code == 303, r.text
+    return client
 
 
 class FakeResponse:

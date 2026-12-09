@@ -1,8 +1,10 @@
 """Crawler: a one-off Fargate task (scheduled by EventBridge Scheduler, or started by "Scan now").
 
-Lists my courses, compares every file with DynamoDB, and queues new/changed files for download.
+For each linked user (or only SCAN_USER when "Scan now" started it): list their courses with their
+own LMS key, compare every file with their part of DynamoDB, and queue new/changed files for download.
 """
 import json
+import os
 import re
 import sys
 import time
@@ -10,7 +12,8 @@ import uuid
 
 import boto3
 
-from .config import moodle_token, settings
+from .accounts import Accounts
+from .config import settings, user_token
 from .diff import plan_course
 from .log import log_event, log_exception, utc_now
 from .moodle import Moodle, TokenInvalid
@@ -26,7 +29,7 @@ def run(moodle: Moodle, store: Store, sqs, queue_url: str, sns=None, topic_arn: 
     courses = moodle.courses(me["userid"])
     if course_filter:
         courses = [c for c in courses if re.search(course_filter, c.get("fullname", ""), re.I)]
-    log_event("scan_started", scan_id=scan_id, courses=len(courses), user=me.get("username"))
+    log_event("scan_started", scan_id=scan_id, courses=len(courses), user=store.user)
 
     for course in courses:
         try:
@@ -44,7 +47,8 @@ def run(moodle: Moodle, store: Store, sqs, queue_url: str, sns=None, topic_arn: 
             for f in files:
                 msg = f.to_message()
                 store.upsert_seen(msg, scan_id, "queued")
-                batch.append({**msg, "change": change, "scan_id": scan_id, "notify": not first_time})
+                batch.append({**msg, "user": store.user, "change": change, "scan_id": scan_id,
+                              "notify": not first_time})
         for f in plan.unchanged:
             store.upsert_seen(f.to_message(), scan_id, "archived")
         for f in plan.skipped:
@@ -75,24 +79,37 @@ def _send(sqs, queue_url: str, messages: list[dict]):
             {"Id": str(n), "MessageBody": json.dumps(m)} for n, m in enumerate(chunk)])
 
 
-def main() -> int:
-    s = settings()
-    sns = boto3.client("sns")
-    store = Store(s.table)
+def scan_user(user: str, s, accounts: Accounts, sqs, sns) -> int:
+    token = user_token(user, s)
+    if not token:
+        log_event("scan_skipped", user=user, reason="no LMS key linked")
+        return 0
     try:
-        run(Moodle(s.moodle_url, moodle_token(s), s.request_interval), store, boto3.client("sqs"),
-            s.download_queue_url, sns, s.topic_arn, s.course_filter, s.max_file_bytes)
+        run(Moodle(s.moodle_url, token, s.request_interval), Store(s.table, user=user), sqs, s.download_queue_url,
+            sns if user == s.admin_user else None, s.topic_arn, s.course_filter, s.max_file_bytes)
+        accounts.update(user, token_invalid=None)
         return 0
     except TokenInvalid as e:
-        # Metric filter on this event raises the "token invalid" alarm.
-        log_event("token_invalid", error=str(e))
-        if s.topic_arn:
-            sns.publish(TopicArn=s.topic_arn, Subject="[CourseVault] Moodle token expired",
-                        Message="Run tools/get_token.py again to store a new token.")
+        # Metric filter on this event raises the "token invalid" alarm; the web app shows a banner.
+        log_event("token_invalid", user=user, error=str(e))
+        accounts.update(user, token_invalid=True)
+        if s.topic_arn and user == s.admin_user:
+            sns.publish(TopicArn=s.topic_arn, Subject="[CourseVault] LMS key expired",
+                        Message="Open CourseVault > Connect LMS and paste a new key.")
         return 2
     except Exception:
-        log_exception("scan_failed")
+        log_exception("scan_failed", user=user)
         return 1
+
+
+def main() -> int:
+    s = settings()
+    sns, sqs = boto3.client("sns"), boto3.client("sqs")
+    accounts = Accounts(s.table)
+    only = os.environ.get("SCAN_USER", "")
+    users = [only] if only else accounts.usernames()
+    codes = [scan_user(u, s, accounts, sqs, sns) for u in users]  # one user at a time keeps LMS load low
+    return max(codes, default=0)
 
 
 if __name__ == "__main__":

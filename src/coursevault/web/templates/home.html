@@ -1,4 +1,7 @@
 {% extends "base.html" %}{% block content %}
+{% if account.token_invalid %}<p class="error">The LMS stopped accepting your key, so scans are paused. <a href="/connect">Link it again</a>.</p>{% endif %}
+{% if request.query_params.get('scan') == 'started' %}<p class="note">Scan started. New files appear here in a few minutes.</p>{% endif %}
+{% if request.query_params.get('scan') == 'wait' %}<p class="note">A scan ran in the last 10 minutes. Try again a bit later.</p>{% endif %}
 {% if watching %}<div class="card"><h2>Continue watching</h2><table>
 {% for w in watching %}<tr><td><a href="/watch?course_id={{ w.course_id }}&key={{ w.sk|urlencode }}">{{ w.filename or w.sk }}</a></td>
 <td class="muted">{{ (w.position // 60)|int }} min{% if w.duration %} of {{ (w.duration // 60)|int }}{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}

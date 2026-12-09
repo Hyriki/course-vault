@@ -3,7 +3,7 @@
 - video/*  -> 480p H.264 preview copy + thumbnail (ffmpeg). Lecture videos can be GBs and take
               longer than Lambda's 15-minute limit: this is the job that needs Fargate.
 - PDF      -> text (pdftotext) for full-text search in the web app.
-Outputs go to derived/<sha256>/..., referenced from the version item in DynamoDB.
+Outputs go to users/<user>/derived/<sha256>/..., referenced from the version item in DynamoDB.
 """
 import os
 import subprocess
@@ -22,17 +22,21 @@ SEARCH_TEXT_LIMIT = 30_000  # characters kept in DynamoDB (items are max 400 KB)
 
 
 class MediaProcessor:
-    def __init__(self, store: Store, s3, bucket: str, work_dir: str = "/tmp"):
-        self.store, self.s3, self.bucket, self.work_dir = store, s3, bucket, work_dir
+    def __init__(self, store_for, s3, bucket: str, work_dir: str = "/tmp"):
+        """store_for(user) gives that user's archive store."""
+        self.store_for, self.s3, self.bucket, self.work_dir = store_for, s3, bucket, work_dir
 
     def __call__(self, msg: dict, receives: int = 1):
+        if not msg.get("user"):
+            raise PermanentError("message has no user")
+        self.store = self.store_for(msg["user"])
         os.makedirs(self.work_dir, exist_ok=True)
         started = time.monotonic()
         with tempfile.TemporaryDirectory(dir=self.work_dir) as tmp:
             src = os.path.join(tmp, "source")
             self.s3.download_file(self.bucket, msg["s3_key"], src, ExtraArgs={"VersionId": msg["s3_version"]}
                                   if msg.get("s3_version") not in (None, "null") else None)
-            prefix = f"derived/{msg['sha256']}"
+            prefix = f"users/{msg['user']}/derived/{msg['sha256']}"
             if msg["mimetype"].startswith("video/"):
                 fields = self._video(src, tmp, prefix)
             elif msg["mimetype"] == "application/pdf":
@@ -94,7 +98,7 @@ def _run(cmd: list[str], capture: bool = False) -> str:
 
 def main() -> int:
     s = settings()
-    Loop(s.process_queue_url, MediaProcessor(Store(s.table), boto3.client("s3"), s.bucket, s.work_dir),
+    Loop(s.process_queue_url, MediaProcessor(lambda u: Store(s.table, user=u), boto3.client("s3"), s.bucket, s.work_dir),
          "media", visibility=900).run()
     return 0
 

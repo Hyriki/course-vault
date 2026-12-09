@@ -102,23 +102,21 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.notify_email
 }
 
-# The value is written by tools/get_token.py, never by Terraform (keeps the token out of state).
-resource "aws_secretsmanager_secret" "moodle" {
-  name                    = "${var.name}/moodle"
-  recovery_window_in_days = 0
-}
+# Users' LMS keys are NOT created by Terraform (keeps them out of state): the web app creates one
+# secret per user, ${var.name}/users/<username>, when they link their account.
 
-resource "random_password" "app" {
-  length  = 20
+# Signs the login cookie; shared by the web and stream services so one login covers both.
+resource "random_password" "session" {
+  length  = 48
   special = false
 }
 
-resource "aws_secretsmanager_secret" "app" {
-  name                    = "${var.name}/app-password"
+resource "aws_secretsmanager_secret" "session" {
+  name                    = "${var.name}/session-secret"
   recovery_window_in_days = 0
 }
 
-resource "aws_secretsmanager_secret_version" "app" {
-  secret_id     = aws_secretsmanager_secret.app.id
-  secret_string = random_password.app.result
+resource "aws_secretsmanager_secret_version" "session" {
+  secret_id     = aws_secretsmanager_secret.session.id
+  secret_string = random_password.session.result
 }

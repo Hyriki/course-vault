@@ -9,11 +9,11 @@ import os
 import re
 import sys
 import tempfile
+import time
 
 import boto3
-import requests
 
-from .config import moodle_token, settings
+from .config import settings, user_token
 from .log import log_event, utc_now
 from .moodle import Moodle
 from .store import Store
@@ -26,21 +26,27 @@ def s3_key(msg: dict) -> str:
     def clean(text: str) -> str:
         return re.sub(r"[^\w.\- ()]+", "_", text).strip()[:120] or "_"
     return "/".join([
-        "courses", f"{msg['course_id']}-{clean(msg['course_name'])}", clean(msg["section"]),
+        "users", msg["user"], "courses", f"{msg['course_id']}-{clean(msg['course_name'])}", clean(msg["section"]),
         f"{msg['cmid']}-{clean(msg['module_name'])}", *[clean(p) for p in msg["filepath"].strip("/").split("/") if p],
         clean(msg["filename"]),
     ])
 
 
 class Downloader:
-    def __init__(self, moodle: Moodle, store: Store, s3, bucket: str, sqs=None, process_queue_url: str = "",
-                 sns=None, topic_arn: str = "", max_bytes: int = 5 * 1024**3, work_dir: str = "/tmp"):
-        self.moodle, self.store, self.s3, self.bucket = moodle, store, s3, bucket
+    def __init__(self, moodle_for, store_for, s3, bucket: str, sqs=None, process_queue_url: str = "",
+                 sns=None, topic_arn: str = "", max_bytes: int = 5 * 1024**3, work_dir: str = "/tmp",
+                 admin_user: str = ""):
+        """moodle_for(user) and store_for(user) give that user's LMS client and archive store."""
+        self.moodle_for, self.store_for, self.s3, self.bucket = moodle_for, store_for, s3, bucket
+        self.admin_user = admin_user
         self.sqs, self.process_queue_url = sqs, process_queue_url
         self.sns, self.topic_arn = sns, topic_arn
         self.max_bytes, self.work_dir = max_bytes, work_dir
 
     def __call__(self, msg: dict, receives: int = 1):
+        if not msg.get("user"):
+            raise PermanentError("message has no user")
+        self.moodle, self.store = self.moodle_for(msg["user"]), self.store_for(msg["user"])
         os.makedirs(self.work_dir, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=self.work_dir) as tmp:
             sha, size = self._download(msg, tmp)
@@ -74,7 +80,7 @@ class Downloader:
             self.sqs.send_message(QueueUrl=self.process_queue_url, MessageBody=json.dumps({
                 **msg, "sha256": sha, "s3_key": key, "s3_version": version_id,
                 "version_sk": f"VER#{msg['timemodified']:012d}#{sha}"}))
-        if self.sns and self.topic_arn and msg.get("notify"):
+        if self.sns and self.topic_arn and msg.get("notify") and msg["user"] == self.admin_user:
             verb = "updated" if msg.get("change") == "CHANGED" else "uploaded"
             self.sns.publish(TopicArn=self.topic_arn, Subject=f"[CourseVault] New file in {msg['course_name']}"[:100],
                              Message=f"{msg['filename']} was {verb} in {msg['course_name']} / {msg['section']}.")
@@ -101,9 +107,25 @@ class Downloader:
 
 def main() -> int:
     s = settings()
-    handler = Downloader(Moodle(s.moodle_url, moodle_token(s), interval=0), Store(s.table), boto3.client("s3"),
-                         s.bucket, boto3.client("sqs"), s.process_queue_url, boto3.client("sns"), s.topic_arn,
-                         s.max_file_bytes, s.work_dir)
+    clients: dict[str, tuple[float, Moodle]] = {}
+
+    def moodle_for(user: str) -> Moodle:
+        # Cache each user's client for 10 minutes so a re-linked key is picked up without a restart.
+        hit = clients.get(user)
+        if hit and time.monotonic() - hit[0] < 600:
+            return hit[1]
+        token = user_token(user, s)
+        if not token:
+            raise PermanentError(f"user {user} has no LMS key linked")
+        clients[user] = (time.monotonic(), Moodle(s.moodle_url, token, interval=0))
+        return clients[user][1]
+
+    def store_for(user: str) -> Store:
+        return Store(s.table, user=user)
+
+    handler = Downloader(moodle_for, store_for, boto3.client("s3"), s.bucket, boto3.client("sqs"),
+                         s.process_queue_url, boto3.client("sns"), s.topic_arn, s.max_file_bytes, s.work_dir,
+                         s.admin_user)
     Loop(s.download_queue_url, handler, "downloader", visibility=300).run()
     return 0
 

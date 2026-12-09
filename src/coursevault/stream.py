@@ -23,15 +23,15 @@ from pydantic import BaseModel
 from .config import settings
 from .log import log_event
 from .store import Store
-from .web.app import require_user
+from .web.auth import install, require_user
 
 CHUNK = 256 * 1024
-ALLOWED_PREFIXES = ("courses/", "derived/")
 TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/mp2t", ".mp4": "video/mp4",
          ".webm": "video/webm", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".jpg": "image/jpeg"}
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 app = FastAPI(title="CourseVault stream")
+install(app)  # same signed session cookie as the web app
 _s3 = None
 
 
@@ -42,8 +42,8 @@ def s3():
     return _s3
 
 
-def get_store() -> Store:
-    return Store(settings().table)
+def get_store(user: str = Depends(require_user)) -> Store:
+    return Store(settings().table, user=user)
 
 
 def bucket() -> str:
@@ -58,7 +58,9 @@ def healthz():
 @app.get("/stream/object/{key:path}")
 def stream_object(key: str, request: Request, v: str | None = None, user=Depends(require_user)):
     """Stream one S3 object, honouring a single HTTP Range (what <video> and hls.js send)."""
-    if not key.startswith(ALLOWED_PREFIXES) or ".." in key:
+    # Only the logged-in user's own originals and derived files.
+    mine = (f"users/{user}/courses/", f"users/{user}/derived/")
+    if not key.startswith(mine) or ".." in key:
         raise HTTPException(404)
     params = {"Bucket": bucket(), "Key": key}
     if v and v != "null":
@@ -96,7 +98,7 @@ def hls(sha: str, name: str, user=Depends(require_user)):
     """HLS playlist and segments. Paths in the playlist are relative, so they resolve back to this route."""
     if not re.fullmatch(r"[0-9a-f]{64}", sha) or not re.fullmatch(r"(index\.m3u8|seg_\d{5}\.ts)", name):
         raise HTTPException(404)
-    key = f"derived/{sha}/hls/{name}"
+    key = f"users/{user}/derived/{sha}/hls/{name}"
     try:
         obj = s3().get_object(Bucket=bucket(), Key=key)
     except ClientError:

@@ -26,7 +26,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = [aws_secretsmanager_secret.moodle.arn, aws_secretsmanager_secret.app.arn]
+      Resource = [aws_secretsmanager_secret.session.arn]
     }]
   })
 }
@@ -36,6 +36,8 @@ locals {
   ddb_read      = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"]
   ddb_write     = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
   sqs_consume   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
+  user_secrets  = "arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.me.account_id}:secret:${var.name}/users/*"
+  read_user_key = { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = local.user_secrets }
   ecs_exec_stmt = { Effect = "Allow", Action = ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"], Resource = "*" }
 }
 
@@ -53,6 +55,7 @@ resource "aws_iam_role_policy" "crawler" {
       { Effect = "Allow", Action = concat(local.ddb_read, local.ddb_write), Resource = local.table_arns },
       { Effect = "Allow", Action = ["sqs:SendMessage"], Resource = aws_sqs_queue.download.arn },
       { Effect = "Allow", Action = ["sns:Publish"], Resource = aws_sns_topic.events.arn },
+      local.read_user_key,
       local.ecs_exec_stmt,
     ]
   })
@@ -71,8 +74,9 @@ resource "aws_iam_role_policy" "downloader" {
       { Effect = "Allow", Action = concat(local.ddb_read, local.ddb_write), Resource = local.table_arns },
       { Effect = "Allow", Action = local.sqs_consume, Resource = aws_sqs_queue.download.arn },
       { Effect = "Allow", Action = ["sqs:SendMessage"], Resource = aws_sqs_queue.process.arn },
-      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.archive.arn}/courses/*" },
+      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.archive.arn}/users/*/courses/*" },
       { Effect = "Allow", Action = ["sns:Publish"], Resource = aws_sns_topic.events.arn },
+      local.read_user_key,
       local.ecs_exec_stmt,
     ]
   })
@@ -90,8 +94,8 @@ resource "aws_iam_role_policy" "media" {
     Statement = [
       { Effect = "Allow", Action = concat(local.ddb_read, local.ddb_write), Resource = local.table_arns },
       { Effect = "Allow", Action = local.sqs_consume, Resource = aws_sqs_queue.process.arn },
-      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/courses/*" },
-      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.archive.arn}/derived/*" },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/users/*/courses/*" },
+      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.archive.arn}/users/*/derived/*" },
       local.ecs_exec_stmt,
     ]
   })
@@ -107,8 +111,12 @@ resource "aws_iam_role_policy" "web" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = local.ddb_read, Resource = local.table_arns },
-      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/*" },
+      # read archives; write accounts, invites (sign-up is a transaction of Put/Update) and scan throttling
+      { Effect = "Allow", Action = concat(local.ddb_read, local.ddb_write, ["dynamodb:ConditionCheckItem"]), Resource = local.table_arns },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/users/*" },
+      # each user's LMS key: created when they link, replaced on re-link, deleted on unlink
+      { Effect = "Allow", Action = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DeleteSecret",
+      "secretsmanager:TagResource", "secretsmanager:DescribeSecret"], Resource = local.user_secrets },
       { Effect = "Allow", Action = ["ecs:RunTask"], Resource = aws_ecs_task_definition.crawler.arn_without_revision },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.execution.arn, aws_iam_role.crawler.arn] },
       local.ecs_exec_stmt,

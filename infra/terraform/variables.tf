@@ -41,9 +41,10 @@ variable "scan_schedule" {
   default = "rate(6 hours)"
 }
 
-variable "allowed_cidrs" {
-  description = "IP ranges allowed to reach the web app (your home / campus IPs, e.g. [\"1.2.3.4/32\"])."
-  type        = list(string)
+variable "admin_user" {
+  description = "CourseVault username of the person who deployed it: gets the per-file emails and LMS-key alerts."
+  type        = string
+  default     = ""
 }
 
 variable "notify_email" {

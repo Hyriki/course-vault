@@ -24,7 +24,7 @@ def run_scan(aws, moodle, store):
 
 
 def test_full_cycle_new_changed_removed_duplicate(aws, contents):
-    store = Store("coursevault", aws["ddb"])
+    store = Store("coursevault", aws["ddb"], user="alice")
     moodle = FakeMoodle(contents, {"Intro.pdf": b"pdf-version-1", "lab1.zip": b"zipdata"})
 
     # 1) first scan = backfill: 2 files queued, the huge video skipped, no notifications
@@ -33,7 +33,7 @@ def test_full_cycle_new_changed_removed_duplicate(aws, contents):
     jobs = receive_all(aws, "download")
     assert len(jobs) == 2 and not any(j["notify"] for j in jobs)
 
-    dl = Downloader(moodle, store, aws["s3"], "archive", aws["sqs"], aws["process"], max_bytes=10_000)
+    dl = Downloader(lambda u: moodle, lambda u: store, aws["s3"], "archive", aws["sqs"], aws["process"], max_bytes=10_000)
     for job in jobs:
         dl(job)
     intro = next(j for j in jobs if j["filename"] == "Intro.pdf")
@@ -66,11 +66,11 @@ def test_full_cycle_new_changed_removed_duplicate(aws, contents):
 
 
 def test_missing_file_is_permanent(aws, contents):
-    store = Store("coursevault", aws["ddb"])
+    store = Store("coursevault", aws["ddb"], user="alice")
     moodle = FakeMoodle(contents, {})
     run_scan(aws, moodle, store)
     job = receive_all(aws, "download")[0]
-    dl = Downloader(moodle, store, aws["s3"], "archive")
+    dl = Downloader(lambda u: moodle, lambda u: store, aws["s3"], "archive")
     try:
         dl(job)
         assert False, "expected PermanentError"
@@ -79,6 +79,23 @@ def test_missing_file_is_permanent(aws, contents):
 
 
 def test_s3_key_is_readable():
-    key = s3_key({"course_id": 1, "course_name": "Cloud: CO3141", "section": "Week 1", "cmid": 5,
+    key = s3_key({"user": "alice", "course_id": 1, "course_name": "Cloud: CO3141", "section": "Week 1", "cmid": 5,
                   "module_name": "Slides", "filepath": "/a/b/", "filename": "lec 1.pdf"})
-    assert key == "courses/1-Cloud_ CO3141/Week 1/5-Slides/a/b/lec 1.pdf"
+    assert key == "users/alice/courses/1-Cloud_ CO3141/Week 1/5-Slides/a/b/lec 1.pdf"
+
+
+def test_users_do_not_see_each_other(aws, contents):
+    alice = Store("coursevault", aws["ddb"], user="alice")
+    bob = Store("coursevault", aws["ddb"], user="bob")
+    moodle = FakeMoodle(contents, {"Intro.pdf": b"pdf", "lab1.zip": b"zip"})
+    run_scan(aws, moodle, alice)
+    jobs = receive_all(aws, "download")
+    assert {j["user"] for j in jobs} == {"alice"}
+    dl = Downloader(lambda u: moodle, lambda u: Store("coursevault", aws["ddb"], user=u), aws["s3"], "archive")
+    for job in jobs:
+        dl(job)
+    assert len(alice.courses()) == 1 and alice.recent_versions()
+    assert bob.courses() == [] and bob.recent_versions() == [] and bob.files_in_course(142849) == []
+    assert bob.search("intro") == [] and alice.search("intro")
+    keys = [o["Key"] for o in aws["s3"].list_objects_v2(Bucket="archive")["Contents"]]
+    assert keys and all(k.startswith("users/alice/") for k in keys)

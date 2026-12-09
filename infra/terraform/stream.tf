@@ -14,8 +14,7 @@ resource "aws_iam_role_policy" "stream" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = [
-      "${aws_s3_bucket.archive.arn}/courses/*", "${aws_s3_bucket.archive.arn}/derived/*"] },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/users/*" },
       { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"], Resource = local.table_arns },
       local.ecs_exec_stmt,
     ]
@@ -45,8 +44,8 @@ resource "aws_ecs_task_definition" "stream" {
     essential    = true
     command      = ["uvicorn", "coursevault.stream:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--workers", "2", "--timeout-keep-alive", "75"]
     portMappings = [{ containerPort = 8080, protocol = "tcp" }]
-    environment  = local.common_env
-    secrets      = [{ name = "APP_PASSWORD", valueFrom = aws_secretsmanager_secret.app.arn }]
+    environment  = concat(local.common_env, [{ name = "PUBLIC_URL", value = local.public_url }])
+    secrets      = local.session_secret
     healthCheck = {
       command  = ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8080/stream/healthz')\""]
       interval = 30
@@ -83,6 +82,12 @@ resource "aws_lb_listener_rule" "stream" {
   }
   condition {
     path_pattern { values = ["/stream/*"] }
+  }
+  condition {
+    http_header {
+      http_header_name = "X-Origin-Verify"
+      values           = [random_password.origin.result]
+    }
   }
 }
 

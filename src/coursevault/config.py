@@ -1,10 +1,8 @@
 """Settings come from environment variables set in the ECS task definitions."""
-import json
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-import boto3
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -22,7 +20,10 @@ class Settings:
     download_queue_url: str = field(default_factory=lambda: _env("DOWNLOAD_QUEUE_URL", ""))
     process_queue_url: str = field(default_factory=lambda: _env("PROCESS_QUEUE_URL", ""))
     topic_arn: str = field(default_factory=lambda: _env("TOPIC_ARN", ""))
-    secret_id: str = field(default_factory=lambda: _env("MOODLE_SECRET_ID", "coursevault/moodle"))
+    # Each user's LMS key is the secret <prefix><username>.
+    user_secret_prefix: str = field(default_factory=lambda: _env("USER_SECRET_PREFIX", "coursevault/users/"))
+    # Who gets the per-file "new file" emails on the SNS topic (the person who deployed it).
+    admin_user: str = field(default_factory=lambda: _env("ADMIN_USER", ""))
     # Skip files larger than this (bytes). Lecture videos can be several GB.
     max_file_bytes: int = field(default_factory=lambda: int(_env("MAX_FILE_BYTES", str(5 * 1024**3))))
     # Only archive courses whose full name matches this regex (empty = all).
@@ -36,17 +37,9 @@ def settings() -> Settings:
     return Settings()
 
 
-def moodle_token(s: Settings | None = None) -> str:
-    """Token from MOODLE_TOKEN (local runs) or Secrets Manager (on AWS).
-
-    ECS can also inject the secret as MOODLE_TOKEN through the task definition's
-    `secrets` block, which is what the Terraform here does.
-    """
+def user_token(username: str, s: Settings | None = None) -> str | None:
+    """A user's LMS key: MOODLE_TOKEN for local runs, otherwise that user's Secrets Manager secret."""
     if os.environ.get("MOODLE_TOKEN"):
         return os.environ["MOODLE_TOKEN"]
-    s = s or settings()
-    raw = boto3.client("secretsmanager").get_secret_value(SecretId=s.secret_id)["SecretString"]
-    try:
-        return json.loads(raw)["token"]
-    except (ValueError, KeyError):
-        return raw.strip()
+    from .accounts import TokenVault
+    return TokenVault((s or settings()).user_secret_prefix).get(username)

@@ -33,9 +33,12 @@ locals {
     { name = "TOPIC_ARN", value = aws_sns_topic.events.arn },
     { name = "MAX_FILE_BYTES", value = tostring(var.max_file_bytes) },
     { name = "COURSE_FILTER", value = var.course_filter },
+    { name = "USER_SECRET_PREFIX", value = "${var.name}/users/" },
+    { name = "ADMIN_USER", value = var.admin_user },
   ]
-  moodle_secret = [{ name = "MOODLE_TOKEN", valueFrom = "${aws_secretsmanager_secret.moodle.arn}:token::" }]
-  runtime       = { operatingSystemFamily = "LINUX", cpuArchitecture = var.cpu_architecture }
+  session_secret = [{ name = "SESSION_SECRET", valueFrom = aws_secretsmanager_secret.session.arn }]
+  public_url     = "https://${aws_cloudfront_distribution.app.domain_name}"
+  runtime        = { operatingSystemFamily = "LINUX", cpuArchitecture = var.cpu_architecture }
 }
 
 # ---------- web: long-running service behind the ALB ----------
@@ -61,8 +64,9 @@ resource "aws_ecs_task_definition" "web" {
       { name = "CRAWLER_TASK_DEF", value = aws_ecs_task_definition.crawler.arn_without_revision },
       { name = "TASK_SUBNETS", value = join(",", data.aws_subnets.public.ids) },
       { name = "TASK_SECURITY_GROUPS", value = aws_security_group.workers.id },
+      { name = "PUBLIC_URL", value = local.public_url },
     ])
-    secrets = [{ name = "APP_PASSWORD", valueFrom = aws_secretsmanager_secret.app.arn }]
+    secrets = local.session_secret
     healthCheck = {
       command  = ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8080/healthz')\""]
       interval = 30
@@ -98,7 +102,7 @@ resource "aws_ecs_service" "web" {
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
   lifecycle { ignore_changes = [desired_count] }
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_lb_listener_rule.web]
 }
 
 # ---------- crawler: one-off task, started by the scheduler or "Scan now" ----------
@@ -120,7 +124,6 @@ resource "aws_ecs_task_definition" "crawler" {
     essential   = true
     command     = ["python", "-m", "coursevault.crawler"]
     environment = local.common_env
-    secrets     = local.moodle_secret
     logConfiguration = { logDriver = "awslogs", options = {
     awslogs-group = aws_cloudwatch_log_group.svc["crawler"].name, awslogs-region = var.region, awslogs-stream-prefix = "crawler" } }
   }])
@@ -146,7 +149,6 @@ resource "aws_ecs_task_definition" "downloader" {
     essential   = true
     command     = ["python", "-m", "coursevault.downloader"]
     environment = local.common_env
-    secrets     = local.moodle_secret
     stopTimeout = 120 # time to finish or hand back the current file on scale-in / Spot interruption
     logConfiguration = { logDriver = "awslogs", options = {
     awslogs-group = aws_cloudwatch_log_group.svc["downloader"].name, awslogs-region = var.region, awslogs-stream-prefix = "downloader" } }
