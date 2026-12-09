@@ -32,6 +32,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 });
 
 async function start(cvTabId, launch) {
+  if (cvTabId == null) {
+    // "Test my BK-LMS connection": no CourseVault page involved, make our own launch link.
+    const passport = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    launch = `https://lms.hcmut.edu.vn/admin/tool/mobile/launch.php?service=moodle_mobile_app&passport=${passport}&urlscheme=moodlemobile`;
+  }
   if (!/^https:\/\/lms\.hcmut\.edu\.vn\/admin\/tool\/mobile\/launch\.php\?/.test(launch)) {
     throw new Error("Unexpected link on the sign-in page");
   }
@@ -44,6 +49,7 @@ async function found(tabId, address) {
   if (!pending || pending.lmsTabId !== tabId || Date.now() - pending.started > TIMEOUT_MS) return;
   await chrome.storage.session.remove("pending");
   try { await chrome.tabs.remove(tabId); } catch (e) { /* already closed */ }
+  if (pending.cvTabId == null) return testResult(address);
   await chrome.tabs.update(pending.cvTabId, { active: true });
   await chrome.scripting.executeScript({
     target: { tabId: pending.cvTabId },
@@ -57,4 +63,21 @@ async function found(tabId, address) {
     },
     args: [address],
   });
+}
+
+// Test mode: ask BK-LMS whose key this is and show only the name. The key itself is never shown or kept.
+async function testResult(address) {
+  let text;
+  try {
+    const raw = atob(decodeURIComponent(address.split("token=")[1]));
+    const token = raw.split(":::")[1];
+    const body = new URLSearchParams({ wstoken: token, wsfunction: "core_webservice_get_site_info", moodlewsrestformat: "json" });
+    const r = await fetch("https://lms.hcmut.edu.vn/webservice/rest/server.php", { method: "POST", body, credentials: "omit" });
+    const info = await r.json();
+    text = info.userid ? `OK: BK-LMS gave a working key for ${info.fullname} (LMS user id ${info.userid}).`
+                       : `BK-LMS answered: ${info.errorcode || "unknown error"}`;
+  } catch (e) {
+    text = "Got the redirect but could not check the key: " + e;
+  }
+  await chrome.tabs.create({ url: chrome.runtime.getURL("result.html") + "#" + encodeURIComponent(text) });
 }

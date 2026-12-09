@@ -16,6 +16,10 @@ Works in Chrome, Edge, Brave and other Chromium browsers.
 3. A BK-LMS tab opens. If you're not logged in, log in with HCMUT SSO there. The tab closes by itself and
    you're signed in to CourseVault.
 
+## Check that it works
+On any page other than CourseVault, the toolbar button offers **Test my BK-LMS connection**: it gets a key from
+BK-LMS the same way and shows only whose key it is (name and LMS user id). The key is not shown or kept.
+
 ## How it works and what it can access
 - `host_permissions`: only `https://lms.hcmut.edu.vn/*`, to read the redirect that BK-LMS's
   mobile-app launch page (`/admin/tool/mobile/launch.php`) answers with: `moodlemobile://token=...`.

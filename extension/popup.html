@@ -11,7 +11,11 @@
   <p>Sign in with your BK-LMS account. If you are not logged in to BK-LMS yet, log in with HCMUT SSO in the tab that opens.</p>
   <button id="go">Sign in with BK-LMS</button>
 </div>
-<p id="notcv" hidden>Open your CourseVault sign-in page first, then click this button again.</p>
+<div id="notcv" hidden>
+  <p>To sign in, open your CourseVault sign-in page first and click this button again.</p>
+  <button id="test">Test my BK-LMS connection</button>
+  <p class="muted">Opens BK-LMS, gets a key and only shows whose key it is.</p>
+</div>
 <p id="msg" class="err"></p>
 <p class="muted">Your key goes only from BK-LMS to the CourseVault page you are on. This extension stores nothing.</p>
 <script src="popup.js"></script>

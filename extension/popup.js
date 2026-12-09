@@ -13,7 +13,15 @@
     launch = res && res.result;
   } catch (e) { /* chrome:// pages and the like */ }
 
-  if (!launch) { document.getElementById("notcv").hidden = false; return; }
+  if (!launch) {
+    document.getElementById("notcv").hidden = false;
+    document.getElementById("test").addEventListener("click", async () => {
+      const r = await chrome.runtime.sendMessage({ type: "start", cvTabId: null, launch: null });
+      if (r && r.ok) window.close();
+      else document.getElementById("msg").textContent = (r && r.error) || "Something went wrong";
+    });
+    return;
+  }
   document.getElementById("ready").hidden = false;
   document.getElementById("go").addEventListener("click", async () => {
     const r = await chrome.runtime.sendMessage({ type: "start", cvTabId: tab.id, launch });
