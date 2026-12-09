@@ -70,6 +70,7 @@ logs every view in one place, and is the comparison point for the seminar. It co
 | `tests/` | `pytest` with `moto` (no AWS needed), incl. full new / changed / removed / duplicate cycle |
 | `docker/` | `Dockerfile.app` (web, crawler, downloader) and `Dockerfile.media` |
 | `infra/terraform/` | Whole stack as code |
+| `extension/` | Optional Chrome extension: one-click "Sign in with BK-LMS" (Manifest V3) |
 | `tools/get_token.py` | BK-LMS login helper: prints your key (`--print`) to paste on the sign-in page |
 | `tools/build-and-push.sh`, `tools/deploy.sh` | Build/push images from a Mac, roll out a tag |
 | `.github/workflows/` | CI (tests, terraform validate) and Deploy (OIDC → ECR → ECS) |
@@ -109,9 +110,13 @@ Confirm the "AWS Notification - Subscription Confirmation" email.
 ### 3. Use it (anyone with a BK-LMS account)
 Send people the address from `terraform output web_url` (`https://<id>.cloudfront.net`). There is no sign-up form
 and no CourseVault password: **your BK-LMS account is your CourseVault account.**
-1. Open the address, then follow the sign-in page: log in to lms.hcmut.edu.vn (HCMUT SSO as usual), open the
-   browser console, click **get my BK-LMS key**, copy the `moodlemobile://token=...` address from the console
-   error and paste it. (Or run `python tools/get_token.py --print` and paste the key it prints.)
+1. Open the address and sign in:
+   - **With the Chrome extension (easiest):** install it once (`chrome://extensions` → Developer mode →
+     Load unpacked → the `extension/` folder, see [extension/README.md](extension/README.md)). On the sign-in
+     page click the extension's button → **Sign in with BK-LMS**; log in with HCMUT SSO if asked. Done.
+   - **Without it:** log in to lms.hcmut.edu.vn, open the browser console on the sign-in page, click
+     **get my BK-LMS key**, copy the `moodlemobile://token=...` address from the console error and paste it.
+     (Or run `python tools/get_token.py --print` and paste the key it prints.)
 2. CourseVault asks BK-LMS whose key it is (`core_webservice_get_site_info`). That LMS user id becomes the account
    (`m<id>`); the first sign-in creates it, later sign-ins reuse it. The key is stored in Secrets Manager as
    `coursevault/users/m<id>`. The login lasts 14 days.

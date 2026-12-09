@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "CourseVault sign-in helper",
+  "version": "1.0.0",
+  "description": "One click to sign in to CourseVault with your BK-LMS account. Gets your BK-LMS mobile-app key and fills the CourseVault sign-in form.",
+  "permissions": ["activeTab", "scripting", "webRequest", "storage"],
+  "host_permissions": ["https://lms.hcmut.edu.vn/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Sign in to CourseVault with BK-LMS" },
+  "icons": { "16": "icon16.png", "48": "icon48.png", "128": "icon128.png" }
+}

@@ -6,15 +6,18 @@ separate password: you sign in by giving CourseVault your BK-LMS <b>mobile app k
 Moodle app uses), and BK-LMS tells us whose key it is. You log in to HCMUT only on HCMUT's own page;
 CourseVault never sees your HCMUT password.</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+<p class="note"><b>Easiest:</b> with the <b>CourseVault sign-in helper</b> Chrome extension installed, click its toolbar
+button on this page, then <b>Sign in with BK-LMS</b>. It does steps 1 to 4 below for you.</p>
+<p>Without the extension:</p>
 <ol>
 <li>Log in to <a href="https://lms.hcmut.edu.vn" target="_blank" rel="noopener">lms.hcmut.edu.vn</a> in this browser (HCMUT SSO as usual).</li>
 <li>On this tab, open the developer tools (Chrome/Edge: <code>F12</code>, Mac: <code>Cmd+Option+J</code>), select <b>Console</b> and
 tick <b>Preserve log</b> (settings gear).</li>
-<li>Click <a href="{{ launch }}">get my BK-LMS key</a>. BK-LMS sends the browser to a <code>moodlemobile://token=...</code>
+<li>Click <a id="lms-launch" href="{{ launch }}">get my BK-LMS key</a>. BK-LMS sends the browser to a <code>moodlemobile://token=...</code>
 address that the browser cannot open, so the Console shows an error containing it.</li>
 <li>Copy that whole <code>moodlemobile://token=...</code> address and paste it here.</li>
 </ol>
-<form method="post" action="/login"><p><input name="lms_key" style="width:100%" placeholder="moodlemobile://token=... (or the 32-character key)" autocomplete="off" required></p>
+<form id="lms-login" method="post" action="/login"><p><input name="lms_key" style="width:100%" placeholder="moodlemobile://token=... (or the 32-character key)" autocomplete="off" required></p>
 <button>Sign in</button></form>
 <p class="muted">Other ways to get the key: in the <b>Network</b> tab it is the <code>Location</code> header of the
 <code>launch.php</code> request; or run <code>python tools/get_token.py --print</code> from the CourseVault repo.</p>
