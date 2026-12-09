@@ -20,6 +20,9 @@ Works in Chrome, Edge, Brave and other Chromium browsers.
 On any page other than CourseVault, the toolbar button offers **Test my BK-LMS connection**: it gets a key from
 BK-LMS the same way and shows only whose key it is (name and LMS user id). The key is not shown or kept.
 
+Verified on 9 Dec 2026 against the real BK-LMS (Chrome, macOS): the extension caught the launch redirect and
+BK-LMS confirmed the key for the signed-in student.
+
 ## How it works and what it can access
 - `host_permissions`: only `https://lms.hcmut.edu.vn/*`, to read the redirect that BK-LMS's
   mobile-app launch page (`/admin/tool/mobile/launch.php`) answers with: `moodlemobile://token=...`.
