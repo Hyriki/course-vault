@@ -1,4 +1,5 @@
-admin_user    = "hyriki" # the CourseVault username you will sign up with (gets email alerts)
+admin_user    = "" # after your first sign-in: "m<your LMS user id>" from the home page (gets email alerts)
+max_users     = 50 # open sign-up cost guard
 notify_email  = "you@example.com"
 # course_filter = "Cloud computing|Database"
 # image_tag     = "abc1234"

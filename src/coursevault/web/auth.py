@@ -28,7 +28,7 @@ def install(app: FastAPI):
     async def _not_logged_in(request: Request, exc: NotLoggedIn):
         if request.url.path.startswith("/stream/") or request.method != "GET":
             return JSONResponse({"detail": "Not logged in"}, status_code=401)
-        return RedirectResponse("/login?next=" + request.url.path, status_code=303)
+        return RedirectResponse("/login", status_code=303)
 
 
 def require_user(request: Request) -> str:

@@ -1,20 +1,22 @@
-"""Accounts, invite codes and per-user LMS keys.
+"""Accounts and per-user LMS keys. Signing in IS linking BK-LMS: there are no CourseVault passwords.
+
+The user gets their mobile-app key from the LMS (HCMUT CAS login happens on the LMS, never here) and
+pastes it. We call core_webservice_get_site_info with it: the Moodle user id that the LMS reports for
+that key is the account. Whoever holds a valid key is that LMS user, exactly as for the Moodle app.
 
 PK                      SK          what
-ACCOUNT#<username>      PROFILE     password hash, linked Moodle user, flags
+ACCOUNT#<username>      PROFILE     Moodle user id, name, flags   (username = "m<moodle user id>")
 ACCOUNTS                <username>  index item so the crawler can list accounts without a table scan
-INVITE#<code>           META        invite code with uses left
+ACCOUNTS                #COUNT      number of accounts, for the sign-up cap
 
-Passwords are hashed with scrypt (stdlib). LMS keys never go into DynamoDB: each user's key is one
-Secrets Manager secret, coursevault/users/<username>, which only the web (write) and the crawler and
-downloader (read) task roles can touch.
+Each user's key is one Secrets Manager secret, coursevault/users/<username>, which only the web
+(write) and the crawler and downloader (read) task roles can touch. It never goes into DynamoDB.
 """
 import base64
 import hashlib
 import hmac
 import json
 import re
-import secrets
 import urllib.parse
 
 import boto3
@@ -22,27 +24,8 @@ from botocore.exceptions import ClientError
 
 from .log import utc_now
 
-USERNAME_RE = re.compile(r"^[a-z0-9_]{3,32}$")
-_SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
-
-
 class AccountError(ValueError):
     pass
-
-
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
-    return "scrypt$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(dk).decode()
-
-
-def check_password(password: str, stored: str) -> bool:
-    try:
-        _, salt, dk = stored.split("$")
-        got = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), **_SCRYPT)
-        return hmac.compare_digest(got, base64.b64decode(dk))
-    except (ValueError, TypeError):
-        return False
 
 
 class Accounts:
@@ -51,53 +34,48 @@ class Accounts:
         self.table = self.ddb.Table(table_name)
         self.table_name = table_name
 
-    # ---- invites ---------------------------------------------------------
-    def create_invite(self, uses: int = 1, note: str = "", code: str | None = None) -> str:
-        code = code or secrets.token_urlsafe(9)
-        self.table.put_item(Item={"pk": f"INVITE#{code}", "sk": "META", "type": "invite", "uses_left": uses,
-                                  "note": note, "created_at": utc_now()})
-        return code
+    # ---- sign in ---------------------------------------------------------
+    @staticmethod
+    def username_for(moodle_userid: int) -> str:
+        return f"m{int(moodle_userid)}"
 
-    # ---- accounts --------------------------------------------------------
-    def sign_up(self, username: str, password: str, invite: str) -> dict:
-        username = username.strip().lower()
-        if not USERNAME_RE.match(username):
-            raise AccountError("Username: 3-32 characters, lowercase letters, digits or _")
-        if len(password) < 10:
-            raise AccountError("Password: at least 10 characters")
-        now = utc_now()
+    def sign_in(self, info: dict, max_users: int = 0) -> tuple[dict, bool]:
+        """Get or create the account for the LMS user in `info` (from core_webservice_get_site_info).
+
+        Returns (profile, created). New accounts are refused once `max_users` exist (0 = no cap).
+        """
+        username = self.username_for(info["userid"])
+        fields = {"moodle_userid": int(info["userid"]), "moodle_login": str(info.get("username", "")),
+                  "moodle_name": str(info.get("fullname", "")), "last_login": utc_now()}
+        existing = self.get(username)
+        if existing:
+            self.update(username, token_invalid=None, unlinked_at=None, **fields)
+            return {**existing, **fields}, False
         profile = {"pk": f"ACCOUNT#{username}", "sk": "PROFILE", "type": "account", "username": username,
-                   "password": hash_password(password), "created_at": now, "invite": invite}
-        client = self.ddb.meta.client
+                   "created_at": utc_now(), **fields}
+        count_update = {"TableName": self.table_name, "Key": {"pk": "ACCOUNTS", "sk": "#COUNT"},
+                        "UpdateExpression": "ADD n :one", "ExpressionAttributeValues": {":one": 1}}
+        if max_users:
+            count_update["ConditionExpression"] = "attribute_not_exists(n) OR n < :max"
+            count_update["ExpressionAttributeValues"][":max"] = max_users
         try:
-            # One transaction: the invite must have a use left, and the username must be free.
-            client.transact_write_items(TransactItems=[
-                {"Update": {"TableName": self.table_name, "Key": {"pk": f"INVITE#{invite}", "sk": "META"},
-                            "UpdateExpression": "SET uses_left = uses_left - :one",
-                            "ConditionExpression": "uses_left >= :one", "ExpressionAttributeValues": {":one": 1}}},
-                {"Put": {"TableName": self.table_name, "Item": profile,
-                         "ConditionExpression": "attribute_not_exists(pk)"}},
+            self.ddb.meta.client.transact_write_items(TransactItems=[
+                {"Update": count_update},
+                {"Put": {"TableName": self.table_name, "Item": profile, "ConditionExpression": "attribute_not_exists(pk)"}},
                 {"Put": {"TableName": self.table_name,
-                         "Item": {"pk": "ACCOUNTS", "sk": username, "type": "account_index", "created_at": now}}},
+                         "Item": {"pk": "ACCOUNTS", "sk": username, "type": "account_index", "created_at": profile["created_at"]}}},
             ])
         except ClientError as e:
-            if e.response["Error"]["Code"] == "TransactionCanceledException":
-                reasons = [r.get("Code") for r in e.response.get("CancellationReasons", [])]
-                if reasons and reasons[0] == "ConditionalCheckFailed":
-                    raise AccountError("That invite code is not valid or has been used up")
-                raise AccountError("That username is taken")
-            raise
-        return profile
+            if e.response["Error"]["Code"] != "TransactionCanceledException":
+                raise
+            reasons = [r.get("Code") for r in e.response.get("CancellationReasons", [])]
+            if reasons and reasons[0] == "ConditionalCheckFailed":
+                raise AccountError("CourseVault is full right now (account limit reached). Ask the person who runs it.")
+            return self.get(username), False  # created by a parallel sign-in
+        return profile, True
 
     def get(self, username: str) -> dict | None:
         return self.table.get_item(Key={"pk": f"ACCOUNT#{username}", "sk": "PROFILE"}).get("Item")
-
-    def authenticate(self, username: str, password: str) -> dict | None:
-        acct = self.get(username.strip().lower())
-        if acct and check_password(password, acct["password"]):
-            return acct
-        hash_password(password)  # same work either way, so timing does not reveal which usernames exist
-        return None
 
     def usernames(self) -> list[str]:
         from boto3.dynamodb.conditions import Key
@@ -106,7 +84,7 @@ class Accounts:
             page = self.table.query(**kwargs)
             items += page["Items"]
             if "LastEvaluatedKey" not in page:
-                return [i["sk"] for i in items]
+                return [i["sk"] for i in items if not i["sk"].startswith("#")]
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     def update(self, username: str, **fields):
@@ -176,8 +154,10 @@ def parse_lms_key(text: str, site_url: str = "", passport: str = "") -> str:
     """Accept either the bare web-service key or the whole moodlemobile://token=... address.
 
     The launch address decodes to "<signature>:::<token>[:::<private token>]", where the signature is
-    md5(site url + passport). When we know the passport we issued, we check it, so a pasted address
-    has to come from the link this page just gave the user.
+    md5(site url + passport). That is not a secret, so it only proves the address came from the link
+    this page just issued (no stale or mixed-up pastes). Identity comes from asking the LMS who the
+    key belongs to (core_webservice_get_site_info), never from anything the browser sends.
+    The private token, if present, is dropped and never stored.
     """
     text = text.strip()
     if re.fullmatch(r"[0-9a-f]{32}", text):

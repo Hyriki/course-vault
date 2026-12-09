@@ -35,6 +35,7 @@ locals {
     { name = "COURSE_FILTER", value = var.course_filter },
     { name = "USER_SECRET_PREFIX", value = "${var.name}/users/" },
     { name = "ADMIN_USER", value = var.admin_user },
+    { name = "MAX_USERS", value = tostring(var.max_users) },
   ]
   session_secret = [{ name = "SESSION_SECRET", valueFrom = aws_secretsmanager_secret.session.arn }]
   public_url     = "https://${aws_cloudfront_distribution.app.domain_name}"

@@ -4,28 +4,22 @@ from coursevault.accounts import AccountError, Accounts, TokenVault, parse_lms_k
 from coursevault.store import Store
 from coursevault.web import app as web
 
-from conftest import login
+from conftest import FakeLms, login
 
-KEY = "0123456789abcdef0123456789abcdef"
-
-
-class FakeMoodleInfo:
-    def __init__(self, token):
-        if token != KEY:
-            from coursevault.moodle import TokenInvalid
-            raise TokenInvalid("invalidtoken", "Invalid token")
-
-    def site_info(self):
-        return {"userid": 42, "fullname": "Alice Nguyen"}
+ALICE_KEY = "0123456789abcdef0123456789abcdef"
+BOB_KEY = "fedcba9876543210fedcba9876543210"
 
 
-def setup(aws):
+def setup(aws, monkeypatch):
     accounts = Accounts("coursevault", aws["ddb"])
     vault = TokenVault(client=aws["sm"])
     web.app.dependency_overrides[web.get_accounts] = lambda: accounts
     web.app.dependency_overrides[web.get_vault] = lambda: vault
     web.app.dependency_overrides.pop(web.get_store, None)
-    web.make_moodle = FakeMoodleInfo
+    monkeypatch.setattr(web, "make_moodle", FakeLms)
+    monkeypatch.setattr(web, "get_accounts", lambda: accounts)
+    import boto3
+    monkeypatch.setattr(boto3, "resource", lambda *a, **k: aws["ddb"])
     return accounts, vault
 
 
@@ -35,79 +29,66 @@ def seed(store: Store):
                        "module_name": "Slides", "module_type": "resource", "filename": "a.pdf", "filepath": "/",
                        "mimetype": "application/pdf", "filesize": 3, "timemodified": 1}, "scan-1", "archived")
     store.set_current(1, "1:5:/a.pdf", name_lc="a.pdf")
-    store.add_version("1:5:/a.pdf", 1, "abc", s3_key="users/alice/k", s3_version="v", size=3,
+    store.add_version("1:5:/a.pdf", 1, "abc", s3_key="users/m42/k", s3_version="v", size=3,
                       archived_at="2026-12-07", filename="a.pdf", course_id=1, course_name="Cloud computing",
                       change="NEW")
 
 
-def test_signup_link_browse_and_isolation(aws, monkeypatch):
-    monkeypatch.setattr(web, "get_store", web.get_store)
-    accounts, vault = setup(aws)
-    import boto3
-    monkeypatch.setattr(boto3, "resource", lambda *a, **k: aws["ddb"])
+def test_sign_in_with_lms_browse_and_isolation(aws, monkeypatch):
+    accounts, vault = setup(aws, monkeypatch)
     c = TestClient(web.app)
     assert c.get("/healthz").json() == {"ok": True}
-    assert c.get("/", follow_redirects=False).headers["location"].startswith("/login")
+    assert c.get("/", follow_redirects=False).headers["location"] == "/login"
+    assert "launch.php" in c.get("/login").text
 
-    # bad invite, then a good one
-    r = c.post("/signup", data={"username": "alice", "password": "correct horse 1", "invite": "nope"})
-    assert r.status_code == 400 and "invite" in r.text
-    login(c, accounts)
-    # not linked yet -> home sends you to /connect
-    assert c.get("/", follow_redirects=False).headers["location"] == "/connect"
-    assert "launch.php" in c.get("/connect").text
-    assert c.post("/connect", data={"lms_key": "f" * 32}).status_code == 400  # LMS rejects it
-    assert c.post("/connect", data={"lms_key": KEY}, follow_redirects=False).status_code == 303
-    assert vault.get("alice") == KEY and accounts.get("alice")["moodle_userid"] == 42
+    # a key the LMS does not accept, then garbage, then the real one
+    assert c.post("/login", data={"lms_key": "f" * 32}).status_code == 401
+    assert c.post("/login", data={"lms_key": "hello"}).status_code == 400
+    login(c, ALICE_KEY)
+    acct = accounts.get("m42")
+    assert acct["moodle_name"] == "Alice Nguyen" and acct["moodle_login"] == "2110001"
+    assert vault.get("m42") == ALICE_KEY
+    assert accounts.usernames() == ["m42"]
 
-    seed(Store("coursevault", aws["ddb"], user="alice"))
-    assert "a.pdf" in c.get("/").text
+    seed(Store("coursevault", aws["ddb"], user="m42"))
+    assert "a.pdf" in c.get("/").text and "Alice Nguyen" in c.get("/").text
     assert "Slides" in c.get("/course/1").text
     assert "abc" in c.get("/file", params={"course_id": 1, "key": "1:5:/a.pdf"}).text
     assert "a.pdf" in c.get("/search", params={"q": "a.p"}).text
-    assert c.get("/download", params={"key": "users/bob/x"}, follow_redirects=False).status_code == 404
+    assert c.get("/download", params={"key": "users/m77/x"}, follow_redirects=False).status_code == 404
 
-    # bob signs up in another browser and sees nothing of alice's
-    bob = TestClient(web.app)
-    login(bob, accounts, username="bob")
-    bob.post("/connect", data={"lms_key": KEY})
+    # bob signs in with his own key and sees nothing of alice's
+    bob = login(TestClient(web.app), BOB_KEY)
     assert "a.pdf" not in bob.get("/").text
     assert bob.get("/file", params={"course_id": 1, "key": "1:5:/a.pdf"}).status_code == 404
     assert "a.pdf" not in bob.get("/search", params={"q": "a.p"}).text
 
-    # log out, wrong password, log in again
+    # signing in again is the same account, not a new one
     c.post("/logout")
     assert c.get("/", follow_redirects=False).status_code == 303
-    assert c.post("/login", data={"username": "alice", "password": "wrong"}).status_code == 401
-    assert c.post("/login", data={"username": "alice", "password": "correct horse 1"},
-                  follow_redirects=False).status_code == 303
-    # unlink deletes the key
-    c.post("/disconnect")
-    assert vault.get("alice") is None
-    # cross-site form post is refused
+    login(c, ALICE_KEY)
+    assert sorted(accounts.usernames()) == ["m42", "m77"]
+
+    # cross-site form post is refused; unlink deletes the key and signs out
     assert c.post("/scan", headers={"origin": "https://evil.example"}).status_code == 403
+    c.post("/unlink")
+    assert vault.get("m42") is None
+    assert c.get("/", follow_redirects=False).status_code == 303
 
 
-def test_invite_is_single_use_and_usernames_unique(aws):
+def test_account_cap(aws):
     accounts = Accounts("coursevault", aws["ddb"])
-    code = accounts.create_invite(uses=1)
-    accounts.sign_up("alice", "correct horse 1", code)
+    accounts.sign_in({"userid": 1, "username": "a", "fullname": "A"}, max_users=2)
+    accounts.sign_in({"userid": 2, "username": "b", "fullname": "B"}, max_users=2)
     try:
-        accounts.sign_up("bob", "correct horse 1", code)
-        assert False
+        accounts.sign_in({"userid": 3, "username": "c", "fullname": "C"}, max_users=2)
+        assert False, "expected the cap"
     except AccountError as e:
-        assert "invite" in str(e)
-    code2 = accounts.create_invite(uses=2)
-    try:
-        accounts.sign_up("alice", "another pass 1", code2)
-        assert False
-    except AccountError as e:
-        assert "taken" in str(e)
-    assert accounts.authenticate("alice", "correct horse 1")
-    assert not accounts.authenticate("alice", "nope")
-    assert accounts.usernames() == ["alice"]
-    assert accounts.claim_scan_slot("alice", 1000) and not accounts.claim_scan_slot("alice", 1100)
-    assert accounts.claim_scan_slot("alice", 1700)
+        assert "limit" in str(e)
+    _, created = accounts.sign_in({"userid": 1, "username": "a", "fullname": "A"}, max_users=2)
+    assert not created  # existing users can still sign in when full
+    assert accounts.claim_scan_slot("m1", 1000) and not accounts.claim_scan_slot("m1", 1100)
+    assert accounts.claim_scan_slot("m1", 1700)
 
 
 def test_parse_launch_address():
@@ -115,9 +96,9 @@ def test_parse_launch_address():
     import hashlib
     site, passport = "https://lms.hcmut.edu.vn", "abcd1234"
     sig = hashlib.md5((site + passport).encode()).hexdigest()
-    url = "moodlemobile://token=" + base64.b64encode(f"{sig}:::{KEY}:::private".encode()).decode()
-    assert parse_lms_key(url, site, passport) == KEY
-    assert parse_lms_key(KEY) == KEY
+    url = "moodlemobile://token=" + base64.b64encode(f"{sig}:::{ALICE_KEY}:::private".encode()).decode()
+    assert parse_lms_key(url, site, passport) == ALICE_KEY
+    assert parse_lms_key(ALICE_KEY) == ALICE_KEY
     try:
         parse_lms_key(url, site, "other")
         assert False

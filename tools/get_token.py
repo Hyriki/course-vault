@@ -1,9 +1,7 @@
 """Helper: log in to BK-LMS through HCMUT CAS and get your mobile-app web-service key.
 
     pip install playwright boto3 && playwright install chromium
-    python tools/get_token.py --print            # prints the key: paste it on CourseVault's "LMS link" page
-    python tools/get_token.py --user alice       # (deployer) stores it straight in Secrets Manager
-                                                 #   as coursevault/users/alice
+    python tools/get_token.py --print            # prints the key: paste it on CourseVault's sign-in page
     python tools/get_token.py --check            # only checks that it works
 
 A Chromium window opens. Log in with your HCMUT account as usual. Moodle then redirects to
@@ -74,39 +72,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--moodle", default=MOODLE)
     mode = ap.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--print", action="store_true", help="print the key so you can paste it in the web app")
-    mode.add_argument("--user", help="CourseVault username: store the key in Secrets Manager for that account")
-    mode.add_argument("--check", action="store_true", help="check only, print and store nothing")
-    ap.add_argument("--secret-prefix", default="coursevault/users/")
-    ap.add_argument("--table", default="coursevault")
-    ap.add_argument("--region", default="ap-southeast-2")
+    mode.add_argument("--print", action="store_true", help="print the key so you can paste it on the sign-in page")
+    mode.add_argument("--check", action="store_true", help="check only, print nothing secret")
     args = ap.parse_args()
 
     token = capture_token(args.moodle)
     info = check(args.moodle, token)
     print(f"Key works for {info.get('fullname')} (user id {info.get('userid')}) on {info.get('sitename')}.")
-    if args.check:
-        return
     if args.print:
-        print("\nYour BK-LMS key (treat it like a password; paste it on CourseVault's LMS link page):\n")
+        print("\nYour BK-LMS key (treat it like a password; paste it on CourseVault's sign-in page):\n")
         print(token)
-        return
-    import boto3
-    secret_id = args.secret_prefix + args.user
-    sm = boto3.client("secretsmanager", region_name=args.region)
-    value = json.dumps({"token": token, "userid": info.get("userid")})
-    try:
-        sm.put_secret_value(SecretId=secret_id, SecretString=value)
-    except sm.exceptions.ResourceNotFoundException:
-        sm.create_secret(Name=secret_id, SecretString=value)
-    import time
-    boto3.resource("dynamodb", region_name=args.region).Table(args.table).update_item(
-        Key={"pk": f"ACCOUNT#{args.user}", "sk": "PROFILE"},
-        UpdateExpression="SET moodle_userid=:u, moodle_name=:n, linked_at=:t REMOVE token_invalid",
-        ConditionExpression="attribute_exists(pk)",
-        ExpressionAttributeValues={":u": int(info["userid"]), ":n": info.get("fullname", ""),
-                                   ":t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-    print(f"Stored in Secrets Manager as {secret_id} and linked to CourseVault user {args.user}. Press Scan now.")
 
 
 if __name__ == "__main__":

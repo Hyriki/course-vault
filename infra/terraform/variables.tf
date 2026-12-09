@@ -41,8 +41,14 @@ variable "scan_schedule" {
   default = "rate(6 hours)"
 }
 
+variable "max_users" {
+  description = "Cost guard for open sign-up: no new accounts after this many (existing users can still sign in). 0 = no limit."
+  type        = number
+  default     = 50
+}
+
 variable "admin_user" {
-  description = "CourseVault username of the person who deployed it: gets the per-file emails and LMS-key alerts."
+  description = "CourseVault username (m<your LMS user id>, shown on the home page) that gets the per-file emails and LMS-key alerts."
   type        = string
   default     = ""
 }

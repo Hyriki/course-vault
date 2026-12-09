@@ -1,9 +1,24 @@
-{% extends "base.html" %}{% block title %}Log in · CourseVault{% endblock %}{% block content %}
-<div class="card narrow"><h2>Log in</h2>
+{% extends "base.html" %}{% block title %}Sign in with BK-LMS · CourseVault{% endblock %}{% block content %}
+<div class="card"><h2>Sign in with your BK-LMS account</h2>
+{% if request.query_params.get('unlinked') %}<p class="note">Your LMS key was deleted and scans stopped. Sign in again any time to resume.</p>{% endif %}
+<p>CourseVault keeps a private copy of every file in <b>your</b> BK-LMS courses, with every version. There is no
+separate password: you sign in by giving CourseVault your BK-LMS <b>mobile app key</b> (the same kind the official
+Moodle app uses), and BK-LMS tells us whose key it is. You log in to HCMUT only on HCMUT's own page;
+CourseVault never sees your HCMUT password.</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
-<form method="post" action="/login"><input type="hidden" name="next" value="{{ next }}">
-<label>Username</label><input name="username" autocomplete="username" required autofocus>
-<label>Password</label><input name="password" type="password" autocomplete="current-password" required>
-<p><button>Log in</button></p></form>
-<p class="muted">No account? You need an invite code from whoever runs this CourseVault. <a href="/signup">Sign up</a></p></div>
+<ol>
+<li>Log in to <a href="https://lms.hcmut.edu.vn" target="_blank" rel="noopener">lms.hcmut.edu.vn</a> in this browser (HCMUT SSO as usual).</li>
+<li>On this tab, open the developer tools (Chrome/Edge: <code>F12</code>, Mac: <code>Cmd+Option+J</code>), select <b>Console</b> and
+tick <b>Preserve log</b> (settings gear).</li>
+<li>Click <a href="{{ launch }}">get my BK-LMS key</a>. BK-LMS sends the browser to a <code>moodlemobile://token=...</code>
+address that the browser cannot open, so the Console shows an error containing it.</li>
+<li>Copy that whole <code>moodlemobile://token=...</code> address and paste it here.</li>
+</ol>
+<form method="post" action="/login"><p><input name="lms_key" style="width:100%" placeholder="moodlemobile://token=... (or the 32-character key)" autocomplete="off" required></p>
+<button>Sign in</button></form>
+<p class="muted">Other ways to get the key: in the <b>Network</b> tab it is the <code>Location</code> header of the
+<code>launch.php</code> request; or run <code>python tools/get_token.py --print</code> from the CourseVault repo.</p>
+<p class="muted"><b>What the key allows:</b> anything you can do in BK-LMS through the mobile app. CourseVault only reads
+your course list and downloads course files, stores the key encrypted in AWS Secrets Manager for your account only,
+and deletes it when you press Unlink. Only sign in if you trust whoever runs this CourseVault.</p></div>
 {% endblock %}

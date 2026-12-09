@@ -40,11 +40,26 @@ def aws():
         yield {"ddb": ddb, "s3": s3, "sqs": sqs, "download": dl, "process": pr, "sm": sm}
 
 
-def login(client, accounts, username="alice", password="correct horse 1", invite=None):
-    """Sign up (with a fresh invite) and log in through the real forms. Returns the client."""
-    code = invite or accounts.create_invite()
-    r = client.post("/signup", data={"username": username, "password": password, "invite": code},
-                    follow_redirects=False)
+KEYS = {"0123456789abcdef0123456789abcdef": {"userid": 42, "username": "2110001", "fullname": "Alice Nguyen"},
+        "fedcba9876543210fedcba9876543210": {"userid": 77, "username": "2110002", "fullname": "Bob Tran"}}
+
+
+class FakeLms:
+    """Stands in for Moodle(...) in the web app: site_info answers only for known keys."""
+
+    def __init__(self, token):
+        from coursevault.moodle import TokenInvalid
+        if token not in KEYS:
+            raise TokenInvalid("invalidtoken", "Invalid token")
+        self.token = token
+
+    def site_info(self):
+        return KEYS[self.token]
+
+
+def login(client, key="0123456789abcdef0123456789abcdef"):
+    """Sign in through the real form with an LMS key. Returns the client."""
+    r = client.post("/login", data={"lms_key": key}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return client
 

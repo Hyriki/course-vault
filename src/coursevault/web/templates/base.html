@@ -16,9 +16,8 @@
  code{background:#eef1f7;padding:1px 4px;border-radius:4px;word-break:break-all} ol li{margin-bottom:8px}
 </style></head><body>
 <header><a href="/">CourseVault</a>
-{% if user %}<a href="/connect" style="font-weight:400">LMS link</a>
-<form action="/search"><input name="q" placeholder="Search files and PDF text" value="{{ q or '' }}"><button>Search</button></form>
+{% if user %}<form action="/search"><input name="q" placeholder="Search files and PDF text" value="{{ q or '' }}"><button>Search</button></form>
 <form method="post" action="/scan" style="margin-left:0"><button>Scan now</button></form>
-<form method="post" action="/logout" style="margin-left:0"><button title="Signed in as {{ user }}">Log out {{ user }}</button></form>
-{% else %}<span style="margin-left:auto"><a href="/login">Log in</a> · <a href="/signup">Sign up</a></span>{% endif %}</header>
+<form method="post" action="/logout" style="margin-left:0"><button>Log out</button></form>
+{% else %}<span style="margin-left:auto"><a href="/login">Sign in with BK-LMS</a></span>{% endif %}</header>
 <main>{% block content %}{% endblock %}</main></body></html>

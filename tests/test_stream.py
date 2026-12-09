@@ -1,31 +1,36 @@
 from fastapi.testclient import TestClient
 
 from coursevault import stream
-from coursevault.accounts import Accounts
+from coursevault.accounts import Accounts, TokenVault
 from coursevault.store import Store
 from coursevault.web import app as web
 
-from conftest import login
+from conftest import FakeLms, login
 
 SHA = "a" * 64
-U = "users/alice"
+U = "users/m42"
 
 
-def session_cookie(aws, username="alice"):
-    """Log in on the web app; the stream service accepts the same signed cookie."""
+def web_client(aws, monkeypatch):
     accounts = Accounts("coursevault", aws["ddb"])
     web.app.dependency_overrides[web.get_accounts] = lambda: accounts
-    c = login(TestClient(web.app), accounts, username=username)
-    return c.cookies.get("cv_session")
+    web.app.dependency_overrides[web.get_vault] = lambda: TokenVault(client=aws["sm"])
+    monkeypatch.setattr(web, "make_moodle", FakeLms)
+    return login(TestClient(web.app))
 
 
-def client(aws, monkeypatch, username="alice"):
+def session_cookie(aws, monkeypatch):
+    """Sign in on the web app; the stream service accepts the same signed cookie."""
+    return web_client(aws, monkeypatch).cookies.get("cv_session")
+
+
+def client(aws, monkeypatch, username="m42"):
     monkeypatch.setattr(stream, "_s3", aws["s3"])
     monkeypatch.setattr(stream, "bucket", lambda: "archive")
     store = Store("coursevault", aws["ddb"], user=username)
     stream.app.dependency_overrides[stream.get_store] = lambda: store
     c = TestClient(stream.app)
-    c.cookies.set("cv_session", session_cookie(aws, username))
+    c.cookies.set("cv_session", session_cookie(aws, monkeypatch))
     return c, store
 
 
@@ -48,8 +53,8 @@ def test_range_requests(aws, monkeypatch):
 
     assert c.get(url, headers={"Range": "bytes=0-1,5-6"}).status_code == 416
     assert c.get("/stream/object/secret/x").status_code == 404
-    aws["s3"].put_object(Bucket="archive", Key=f"users/bob/derived/{SHA}/preview.mp4", Body=b"bob's")
-    assert c.get(f"/stream/object/users/bob/derived/{SHA}/preview.mp4").status_code == 404  # not yours
+    aws["s3"].put_object(Bucket="archive", Key=f"users/m77/derived/{SHA}/preview.mp4", Body=b"bob's")
+    assert c.get(f"/stream/object/users/m77/derived/{SHA}/preview.mp4").status_code == 404  # not yours
     assert c.get(f"/stream/object/{U}/derived/{SHA}/missing.mp4").status_code == 404
 
 
@@ -81,16 +86,14 @@ def test_progress_and_continue_watching(aws, monkeypatch):
                                                     "filename": "lecture.mp4", "course_id": 1})
     assert r.status_code == 204
     assert c.get("/stream/progress", params={"file_key": key}).json() == {"position": 600.4}
-    assert [w["sk"] for w in store.continue_watching("alice")] == [key]
-    store.save_progress("alice", key, 5390, 5400)  # finished: drops off the list
-    assert store.continue_watching("alice") == []
+    assert [w["sk"] for w in store.continue_watching("m42")] == [key]
+    store.save_progress("m42", key, 5390, 5400)  # finished: drops off the list
+    assert store.continue_watching("m42") == []
 
 
 def test_watch_page_uses_hls(aws, monkeypatch):
-    accounts = Accounts("coursevault", aws["ddb"])
-    web.app.dependency_overrides[web.get_accounts] = lambda: accounts
-    c = login(TestClient(web.app), accounts)
-    store = Store("coursevault", aws["ddb"], user="alice")
+    c = web_client(aws, monkeypatch)
+    store = Store("coursevault", aws["ddb"], user="m42")
     key = "1:9:/lecture.mp4"
     store.upsert_seen({"course_id": 1, "key": key, "course_name": "Cloud", "section": "W1", "module_name": "Rec",
                        "module_type": "resource", "filename": "lecture.mp4", "filepath": "/",

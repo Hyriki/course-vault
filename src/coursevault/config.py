@@ -23,6 +23,8 @@ class Settings:
     # Each user's LMS key is the secret <prefix><username>.
     user_secret_prefix: str = field(default_factory=lambda: _env("USER_SECRET_PREFIX", "coursevault/users/"))
     # Who gets the per-file "new file" emails on the SNS topic (the person who deployed it).
+    # Cost guard for open sign-up: no new accounts after this many (0 = no limit).
+    max_users: int = field(default_factory=lambda: int(_env("MAX_USERS", "50")))
     admin_user: str = field(default_factory=lambda: _env("ADMIN_USER", ""))
     # Skip files larger than this (bytes). Lecture videos can be several GB.
     max_file_bytes: int = field(default_factory=lambda: int(_env("MAX_FILE_BYTES", str(5 * 1024**3))))

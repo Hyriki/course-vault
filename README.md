@@ -24,7 +24,7 @@ Cloud Computing (CO3141) mini-project, HCMUT, semester 1 2026–2027. Seminar to
                          ▼                                                 │
         [media service] Fargate Spot, 0..2, 60 GiB disk: ffmpeg 480p preview + thumbnail, PDF text
                                                                            │
- users ─HTTPS─► CloudFront ──► ALB (CloudFront only) ─┬─► [web service] FastAPI: sign-up, login, LMS link ─┘
+ users ─HTTPS─► CloudFront ──► ALB (CloudFront only) ─┬─► [web service] FastAPI: sign in with BK-LMS ─┘
                                                       └─► /stream/* ► [stream service] 1..3 tasks: HLS + byte ranges from S3, watch progress
  all tasks ──► CloudWatch Logs (JSON) ──► dashboard, alarms (DLQ, token expired, 5xx), budget
 ```
@@ -36,7 +36,7 @@ Cloud Computing (CO3141) mini-project, HCMUT, semester 1 2026–2027. Seminar to
 | Downloader | Queue-driven service scaling 0→N, **Fargate Spot**, SIGTERM handling, task scale-in protection, visibility heartbeat | `src/coursevault/downloader.py`, `worker_loop.py` |
 | Media processor | Heavy image (ffmpeg, poppler), **large ephemeral storage**, jobs longer than Lambda's 15 min; makes 480p MP4 + HLS segments | `src/coursevault/media.py` |
 | Stream service | Second ALB-routed service (path `/stream/*`), long-lived connections, autoscaling on requests and CPU, longer deregistration delay for viewers | `src/coursevault/stream.py` |
-| Accounts | Invite-only sign-up, scrypt passwords, signed session cookie shared by web and stream, per-user LMS key in Secrets Manager, per-user data namespace | `src/coursevault/accounts.py`, `web/auth.py` |
+| Accounts | Sign in with the BK-LMS key (identity = LMS user from `core_webservice_get_site_info`), account cap, signed session cookie shared by web and stream, per-user LMS key in Secrets Manager, per-user data namespace | `src/coursevault/accounts.py`, `web/auth.py` |
 | All | Graviton (ARM64), per-task IAM roles, secrets injection, ECS Exec, Container Insights, HTTPS via CloudFront | `infra/terraform/` |
 
 Idempotency: a file's identity is `course:module:path/name`; a version is `timemodified + sha256`. The version
@@ -70,8 +70,7 @@ logs every view in one place, and is the comparison point for the seminar. It co
 | `tests/` | `pytest` with `moto` (no AWS needed), incl. full new / changed / removed / duplicate cycle |
 | `docker/` | `Dockerfile.app` (web, crawler, downloader) and `Dockerfile.media` |
 | `infra/terraform/` | Whole stack as code |
-| `tools/get_token.py` | BK-LMS login helper: prints your key (`--print`) or stores it for a user (`--user`) |
-| `tools/invite.py` | Creates sign-up invite codes |
+| `tools/get_token.py` | BK-LMS login helper: prints your key (`--print`) to paste on the sign-in page |
 | `tools/build-and-push.sh`, `tools/deploy.sh` | Build/push images from a Mac, roll out a tag |
 | `.github/workflows/` | CI (tests, terraform validate) and Deploy (OIDC → ECR → ECS) |
 
@@ -96,7 +95,7 @@ python -m pytest -q          # 16 tests; the media test also needs `brew install
 ### 2. Deploy to AWS (first time, ~30 min)
 ```bash
 cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars     # set admin_user (the username you will sign up with) and your email
+cp terraform.tfvars.example terraform.tfvars     # set your email (admin_user comes after your first sign-in)
 terraform init
 terraform apply -target=aws_ecr_repository.repo  # a) image repositories first
 cd ../..
@@ -107,26 +106,25 @@ cd ../..
 ```
 Confirm the "AWS Notification - Subscription Confirmation" email.
 
-### 3. Invite people (you included)
-Nobody can sign up without an invite code. Make one per person (or one with several uses for your team):
-```bash
-python tools/invite.py --url $(terraform -chdir=infra/terraform output -raw web_url)            # 1 use
-python tools/invite.py --uses 5 --note team --url $(terraform -chdir=infra/terraform output -raw web_url)
-```
-Send each person their sign-up link (`https://<id>.cloudfront.net/signup?invite=...`).
+### 3. Use it (anyone with a BK-LMS account)
+Send people the address from `terraform output web_url` (`https://<id>.cloudfront.net`). There is no sign-up form
+and no CourseVault password: **your BK-LMS account is your CourseVault account.**
+1. Open the address, then follow the sign-in page: log in to lms.hcmut.edu.vn (HCMUT SSO as usual), open the
+   browser console, click **get my BK-LMS key**, copy the `moodlemobile://token=...` address from the console
+   error and paste it. (Or run `python tools/get_token.py --print` and paste the key it prints.)
+2. CourseVault asks BK-LMS whose key it is (`core_webservice_get_site_info`). That LMS user id becomes the account
+   (`m<id>`); the first sign-in creates it, later sign-ins reuse it. The key is stored in Secrets Manager as
+   `coursevault/users/m<id>`. The login lasts 14 days.
+3. Press **Scan now** (at most once per 10 minutes per user). The 6-hourly schedule scans every user.
+4. **Unlink** on the home page deletes the stored key and stops scanning.
 
-### 4. Use it (every user does this)
-1. Open the sign-up link, choose a username and a **new** password (never the HCMUT password).
-2. **Link your BK-LMS account** on the page that follows. The page explains it step by step: log in to
-   lms.hcmut.edu.vn, open the browser console, click the link on the page, copy the `moodlemobile://token=...`
-   address from the console error, paste it. CourseVault checks it with the LMS and stores it in Secrets Manager
-   as `coursevault/users/<username>`. Alternatives: `python tools/get_token.py --print` prints the key to paste;
-   the deployer can also run `python tools/get_token.py --user <username>` to store it directly.
-3. Press **Scan now** (at most once per 10 minutes per user). The 6-hourly schedule scans every linked user.
+For yourself: after your first sign-in, put the `m<id>` username from the home page in `admin_user` in
+`terraform.tfvars` and `terraform apply` again, so new-file emails and key-expired alerts go to you.
+`max_users` (default 50) stops new accounts beyond that number, so an open link cannot run up the bill.
 
 Each user sees only their own courses, files, versions, videos and watch progress: DynamoDB keys are prefixed
 `U#<username>#`, S3 objects live under `users/<username>/`, and the web and stream services check the logged-in
-user on every request. **Unlink** on the LMS link page deletes the stored key.
+user on every request.
 
 Watch it work in the CloudWatch dashboard (`terraform output dashboard`): the download queue fills, downloader
 tasks scale up, files appear.
@@ -148,7 +146,6 @@ export DOWNLOAD_QUEUE_URL=$(aws sqs get-queue-url --queue-name coursevault-downl
 export PROCESS_QUEUE_URL=$(aws sqs get-queue-url --queue-name coursevault-process --query QueueUrl --output text)
 export COURSEVAULT_DEV=1 COOKIE_SECURE=0          # dev session secret, cookies over plain http
 
-python tools/invite.py                           # then sign up at http://localhost:8080/signup
 SCAN_USER=<username> python -m coursevault.crawler   # one scan for that user (key from Secrets Manager)
 python -m coursevault.downloader                 # worker loop, Ctrl+C to stop
 uvicorn coursevault.web.app:app --port 8080      # web app on http://localhost:8080
@@ -175,8 +172,9 @@ A $20/month budget alert is created.
 
 Each user archives only their own enrolled courses with their own LMS key; nobody sees anyone else's archive.
 Scans run one user at a time at ≤ 2 API requests/second, every 6 hours, and "Scan now" is limited to once per
-10 minutes per user. Sign-up is invite-only. The app is HTTPS-only through CloudFront; the ALB refuses anything
-that does not come from CloudFront with the secret origin header. LMS keys live only in Secrets Manager (one secret
-per user, deleted on unlink); passwords are scrypt-hashed. Course materials belong to the lecturers: don't share
-files outside the course. Holding other students' LMS keys is a responsibility: invite only people you know,
-and check the school's rules before opening it wider.
+10 minutes per user. New accounts stop at `max_users`. The app is HTTPS-only through CloudFront; the ALB refuses
+anything that does not come from CloudFront with the secret origin header. CourseVault never sees HCMUT passwords;
+LMS keys live only in Secrets Manager (one secret per user, deleted on Unlink). A mobile-app key can do anything
+the user can do in BK-LMS through the app, so whoever runs CourseVault holds real power over users' LMS accounts:
+the sign-in page says so, and the school's rules on third-party apps should be checked before sharing it widely.
+Course materials belong to the lecturers: don't share files outside the course.

@@ -1,7 +1,8 @@
 """Web app: Fargate service behind an Application Load Balancer, published through CloudFront (HTTPS).
 
-Multi-user: people sign up with an invite code, log in, link their own BK-LMS account, and see only
-their own archive. Browse courses, see every version of a file, what's new, search, and start a scan.
+Multi-user, open to anyone with a BK-LMS account: you sign in by pasting your LMS mobile-app key, the
+LMS tells us whose key it is, and that LMS user is your CourseVault account. No separate passwords.
+Everyone sees only their own archive. Browse courses, see every version of a file, what's new, search, and start a scan.
 """
 import os
 import secrets
@@ -51,23 +52,49 @@ def render(request: Request, name: str, ctx: dict | None = None, status: int = 2
     return templates.TemplateResponse(request, name, ctx, status_code=status)
 
 
-# ---- accounts ------------------------------------------------------------
+# ---- sign in with BK-LMS -------------------------------------------------
+def _launch_link(request: Request) -> str:
+    passport = secrets.token_hex(8)
+    request.session["passport"] = passport
+    return (f"{settings().moodle_url}/admin/tool/mobile/launch.php?service=moodle_mobile_app"
+            f"&passport={passport}&urlscheme=moodlemobile")
+
+
 @app.get("/login")
-def login_page(request: Request, next: str = "/"):
-    return render(request, "login.html", {"next": next})
+def login_page(request: Request):
+    user = request.session.get("user")
+    return render(request, "login.html", {"launch": _launch_link(request),
+                                          "account": get_accounts().get(user) if user else None})
 
 
 @app.post("/login", dependencies=[Depends(check_same_origin)])
-def login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/"),
-          accounts: Accounts = Depends(get_accounts)):
-    acct = accounts.authenticate(username, password)
-    if not acct:
-        log_event("login_failed", username=username[:40])
-        return render(request, "login.html", {"error": "Wrong username or password", "next": next}, 401)
-    request.session.clear()
+def login(request: Request, lms_key: str = Form(...), accounts: Accounts = Depends(get_accounts),
+          vault: TokenVault = Depends(get_vault)):
+    """Sign in (or sign up) by proving you hold a BK-LMS key: the LMS tells us whose it is."""
+    def fail(msg, status=400):
+        return render(request, "login.html", {"error": msg, "launch": _launch_link(request)}, status)
+    try:
+        token = parse_lms_key(lms_key, settings().moodle_url, request.session.get("passport", ""))
+        info = make_moodle(token).site_info()
+    except AccountError as e:
+        return fail(str(e))
+    except TokenInvalid:
+        log_event("login_failed", reason="lms rejected key")
+        return fail("BK-LMS did not accept that key. Get a fresh one with the steps below.", 401)
+    except (MoodleError, OSError) as e:
+        log_event("login_failed", reason="lms unreachable", error=str(e)[:200])
+        return fail("Could not reach BK-LMS to check the key. Try again in a minute.", 503)
+    if not info.get("userid"):
+        return fail("BK-LMS did not say whose key this is.", 401)
+    try:
+        acct, created = accounts.sign_in(info, settings().max_users)
+    except AccountError as e:
+        return fail(str(e), 403)
+    vault.put(acct["username"], token, int(info["userid"]))
+    request.session.clear()  # new session id on sign-in
     request.session["user"] = acct["username"]
-    log_event("login", username=acct["username"])
-    return RedirectResponse(next if next.startswith("/") and not next.startswith("//") else "/", status_code=303)
+    log_event("signup" if created else "login", username=acct["username"])
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post("/logout")
@@ -76,63 +103,15 @@ def logout(request: Request):
     return RedirectResponse("/login", status_code=303)
 
 
-@app.get("/signup")
-def signup_page(request: Request, invite: str = ""):
-    return render(request, "signup.html", {"invite": invite})
-
-
-@app.post("/signup", dependencies=[Depends(check_same_origin)])
-def signup(request: Request, username: str = Form(...), password: str = Form(...), invite: str = Form(...),
-           accounts: Accounts = Depends(get_accounts)):
-    try:
-        acct = accounts.sign_up(username, password, invite.strip())
-    except AccountError as e:
-        return render(request, "signup.html", {"error": str(e), "invite": invite, "username": username}, 400)
-    request.session.clear()
-    request.session["user"] = acct["username"]
-    log_event("signup", username=acct["username"])
-    return RedirectResponse("/connect", status_code=303)
-
-
-@app.get("/connect")
-def connect_page(request: Request, user: str = Depends(require_user), accounts: Accounts = Depends(get_accounts)):
-    passport = secrets.token_hex(8)
-    request.session["passport"] = passport
-    launch = (f"{settings().moodle_url}/admin/tool/mobile/launch.php?service=moodle_mobile_app"
-              f"&passport={passport}&urlscheme=moodlemobile")
-    return render(request, "connect.html", {"account": accounts.get(user), "launch": launch})
-
-
-@app.post("/connect", dependencies=[Depends(check_same_origin)])
-def connect(request: Request, lms_key: str = Form(...), user: str = Depends(require_user),
-            accounts: Accounts = Depends(get_accounts), vault: TokenVault = Depends(get_vault)):
-    def fail(msg):
-        return render(request, "connect.html", {"account": accounts.get(user), "error": msg, "launch": None}, 400)
-    try:
-        token = parse_lms_key(lms_key, settings().moodle_url, request.session.get("passport", ""))
-        info = make_moodle(token).site_info()
-    except AccountError as e:
-        return fail(str(e))
-    except TokenInvalid:
-        return fail("The LMS did not accept that key. Get a fresh one and try again.")
-    except (MoodleError, OSError) as e:
-        log_event("lms_link_failed", username=user, error=str(e)[:200])
-        return fail("Could not reach the LMS to check the key. Try again in a minute.")
-    vault.put(user, token, int(info["userid"]))
-    accounts.update(user, moodle_userid=int(info["userid"]), moodle_name=info.get("fullname", ""),
-                    linked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), token_invalid=None)
-    request.session.pop("passport", None)
-    log_event("lms_linked", username=user, moodle_userid=info["userid"])
-    return RedirectResponse("/", status_code=303)
-
-
-@app.post("/disconnect", dependencies=[Depends(check_same_origin)])
-def disconnect(user: str = Depends(require_user), accounts: Accounts = Depends(get_accounts),
-               vault: TokenVault = Depends(get_vault)):
+@app.post("/unlink", dependencies=[Depends(check_same_origin)])
+def unlink(request: Request, user: str = Depends(require_user), accounts: Accounts = Depends(get_accounts),
+           vault: TokenVault = Depends(get_vault)):
+    """Delete the stored LMS key and stop scanning. Signing in again re-links it."""
     vault.delete(user)
-    accounts.update(user, moodle_userid=None, moodle_name=None, linked_at=None)
+    accounts.update(user, unlinked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     log_event("lms_unlinked", username=user)
-    return RedirectResponse("/connect", status_code=303)
+    request.session.clear()
+    return RedirectResponse("/login?unlinked=1", status_code=303)
 
 
 @app.get("/healthz")
@@ -144,8 +123,6 @@ def healthz():
 def home(request: Request, user=Depends(require_user), store: Store = Depends(get_store),
          accounts: Accounts = Depends(get_accounts)):
     account = accounts.get(user) or {}
-    if not account.get("moodle_userid"):
-        return RedirectResponse("/connect", status_code=303)
     return render(request, "home.html", {
         "account": account, "courses": store.courses(), "recent": store.recent_versions(30),
         "scans": store.scans(5), "watching": store.continue_watching(user)})
@@ -211,8 +188,6 @@ def search(request: Request, q: str = "", user=Depends(require_user), store: Sto
 @app.post("/scan", dependencies=[Depends(check_same_origin)])
 def scan_now(user=Depends(require_user), accounts: Accounts = Depends(get_accounts)):
     """Start the crawler for this user as a one-off Fargate task (same task definition the scheduler uses)."""
-    if not (accounts.get(user) or {}).get("moodle_userid"):
-        return RedirectResponse("/connect", status_code=303)
     if not accounts.claim_scan_slot(user, int(time.time())):
         log_event("scan_throttled", username=user)
         return RedirectResponse("/?scan=wait", status_code=303)
