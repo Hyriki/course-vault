@@ -59,7 +59,13 @@ resource "aws_cloudfront_distribution" "app" {
     }
   }
 
+  aliases = var.domain == "" ? [] : [var.domain]
+
+  # No domain: CloudFront's own *.cloudfront.net certificate. With a domain: the ACM certificate below.
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = var.domain == ""
+    acm_certificate_arn            = var.domain == "" ? null : aws_acm_certificate_validation.app[0].certificate_arn
+    ssl_support_method             = var.domain == "" ? null : "sni-only"
+    minimum_protocol_version       = var.domain == "" ? "TLSv1" : "TLSv1.2_2021"
   }
 }

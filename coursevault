@@ -2,6 +2,7 @@
 # CourseVault in one command.
 #
 #   ./coursevault up        deploy or update everything, print the address   (~15-30 min the first time)
+#   ./coursevault up --domain vault.example.net    same, on your own domain (DNS at any registrar)
 #   ./coursevault status    address and what is running
 #   ./coursevault down      delete everything from AWS, including the archive (asks first)
 #
@@ -54,6 +55,58 @@ ensure_tfvars() {
   } > "$TF/terraform.tfvars"
 }
 
+# Read/write one "key = value" line of terraform.tfvars (plain awk: works with macOS and Linux tools).
+tfvar_get() { [ -f "$TF/terraform.tfvars" ] && awk -F'"' -v k="$1" '$0 ~ "^"k"[ ]*=" {print $2; exit}' "$TF/terraform.tfvars" || true; }
+tfvar_set() {
+  local tmp="$TF/terraform.tfvars.tmp"
+  awk -v k="$1" '$0 !~ "^"k"[ ]*=" ' "$TF/terraform.tfvars" > "$tmp"
+  echo "$1 = \"$2\"" >> "$tmp"
+  mv "$tmp" "$TF/terraform.tfvars"
+}
+
+# Host as most registrars want it: the name without the zone (vault.hyrikistudio.id.vn -> vault).
+# Guesses the zone as the last 2 labels, or 3 for Vietnamese second levels like .id.vn / .com.vn.
+short_host() {
+  local name="$1" zone
+  zone=$(echo "$DOMAIN" | awk -F. '{ n=NF; if ($NF=="vn" && $(NF-1) ~ /^(com|net|org|edu|gov|id|info|biz|name|pro|health|ac|int)$/) k=3; else k=2;
+    out=$(n-k+1); for (i=n-k+2;i<=n;i++) out=out"."$i; print out }')
+  ZONE="$zone"
+  if [ "$name" = "$zone" ]; then echo "@"; else echo "${name%.$zone}"; fi
+}
+
+dns_row() { printf '    Host: %-45s  Loại: CNAME   Giá trị: %s\n' "$(short_host "$1")" "$2"; }
+
+setup_certificate() {
+  say "Domain $DOMAIN: requesting a free certificate (ACM, us-east-1, for CloudFront)"
+  tf apply -input=false -auto-approve -target='aws_acm_certificate.app' >/dev/null
+  local arn status name value
+  arn=$(tf output -raw certificate_arn)
+  refresh_creds
+  status=$(aws acm describe-certificate --region us-east-1 --certificate-arn "$arn" --query Certificate.Status --output text)
+  [ "$status" = ISSUED ] && { echo "Certificate already issued."; return; }
+  name=$(aws acm describe-certificate --region us-east-1 --certificate-arn "$arn" \
+    --query 'Certificate.DomainValidationOptions[0].ResourceRecord.Name' --output text)
+  value=$(aws acm describe-certificate --region us-east-1 --certificate-arn "$arn" \
+    --query 'Certificate.DomainValidationOptions[0].ResourceRecord.Value' --output text)
+  echo
+  echo "  Add this record in your domain's DNS (zone $( short_host x >/dev/null; echo "$ZONE" )), then leave this running:"
+  echo
+  dns_row "${name%.}" "${value%.}"
+  echo
+  echo "  (If the DNS page wants the full name in Host, use: ${name%.})"
+  echo "  Keep this record: ACM uses it to renew the certificate every year."
+  printf '  Waiting for ACM to see it (usually 2-30 min)'
+  local i=0
+  while [ "$status" != ISSUED ]; do
+    [ "$status" = FAILED ] || [ "$status" = VALIDATION_TIMED_OUT ] && fail "Certificate $status. Check the record and run ./coursevault up again."
+    [ $i -ge 240 ] && fail "Still not validated after 2 hours. Check the record, then run ./coursevault up again (it continues)."
+    sleep 30; i=$((i+1)); printf '.'
+    refresh_creds
+    status=$(aws acm describe-certificate --region us-east-1 --certificate-arn "$arn" --query Certificate.Status --output text)
+  done
+  echo " issued."
+}
+
 image_tag() {
   local tag
   tag=$(git rev-parse --short HEAD 2>/dev/null || echo manual)
@@ -64,6 +117,8 @@ image_tag() {
 up() {
   check_tools docker
   ensure_tfvars
+  if [ -n "${NO_DOMAIN:-}" ]; then tfvar_set domain ""; DOMAIN=""
+  elif [ -n "${DOMAIN:-}" ]; then tfvar_set domain "$DOMAIN"; else DOMAIN=$(tfvar_get domain); fi
   if [ "${YES:-}" != 1 ]; then
     echo
     echo "This creates CourseVault in your AWS project (about \$2-3 per day while it is up; ./coursevault down removes it)."
@@ -86,6 +141,8 @@ up() {
     "$ROOT/tools/build-and-push.sh" "$TAG"
   fi
 
+  if [ -n "$DOMAIN" ]; then setup_certificate; fi
+
   say "4/4 Creating / updating everything else (Terraform apply)"
   tf apply -input=false -auto-approve -var "image_tag=$TAG"
 
@@ -97,6 +154,13 @@ up() {
   url=$(tf output -raw web_url)
   say "CourseVault is up"
   echo "  Address:   $url   (CloudFront can take ~5 more minutes the very first time)"
+  if [ -n "$DOMAIN" ]; then
+    echo
+    echo "  Point your domain at it (once): in your DNS add"
+    dns_row "$DOMAIN" "$(tf output -raw cloudfront_domain)"
+    echo "  (no https:// and no trailing slash). It also keeps working at https://$(tf output -raw cloudfront_domain)"
+    echo
+  fi
   echo "  Sign in:   install the extension once (chrome://extensions > Developer mode > Load unpacked > $ROOT/extension),"
   echo "             open the address, click the extension button > Sign in with BK-LMS"
   echo "  Dashboard: $(tf output -raw dashboard)"
@@ -135,7 +199,17 @@ down() {
 }
 
 cmd="${1:-help}"; shift || true
-for a in "$@"; do [ "$a" = -y ] && YES=1; done
+DOMAIN=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -y) YES=1 ;;
+    --domain) DOMAIN="${2:-}"; shift ;;
+    --domain=*) DOMAIN="${1#--domain=}" ;;
+    --no-domain) DOMAIN=""; NO_DOMAIN=1 ;;
+  esac
+  shift
+done
+DOMAIN=$(echo "$DOMAIN" | sed -e 's#^https\{0,1\}://##' -e 's#/.*$##' | tr 'A-Z' 'a-z')
 case "$cmd" in
   up) up ;;
   status) status ;;

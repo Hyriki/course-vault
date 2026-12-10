@@ -103,6 +103,16 @@ The first `up` asks for an email for alerts and writes `infra/terraform/terrafor
 minutes (image build + CloudFront). Run `./coursevault up` again after any code change: it builds a new tag and
 rolls it out. Confirm the "AWS Notification - Subscription Confirmation" email if you gave one.
 
+**Own domain (optional).** `./coursevault up --domain vault.example.net` (DNS can be at any registrar):
+1. The script requests a free certificate in ACM (us-east-1, the only Region CloudFront takes certificates from;
+   the project's SCP allows `acm:*` there) and prints a validation record, e.g.
+   `Host: _3f2a…vault  Loại: CNAME  Giá trị: _9c8d….acm-validations.aws`. Add it in your DNS and leave the script
+   running; it continues by itself once ACM has issued the certificate (usually 2-30 min). Keep that record:
+   ACM uses it for renewals.
+2. It attaches the domain to CloudFront and prints the second record: `Host: vault  Loại: CNAME  Giá trị: dxxxx.cloudfront.net`.
+The domain is saved in `terraform.tfvars`, so later `./coursevault up` runs keep it; `--no-domain` removes it.
+The `*.cloudfront.net` address keeps working too.
+
 <details><summary>What the script runs (manual steps)</summary>
 
 ```bash

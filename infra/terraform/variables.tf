@@ -47,6 +47,12 @@ variable "max_users" {
   default     = 50
 }
 
+variable "domain" {
+  description = "Optional own domain for the app, e.g. vault.example.net. Empty = only the *.cloudfront.net address."
+  type        = string
+  default     = ""
+}
+
 variable "admin_user" {
   description = "CourseVault username (m<your LMS user id>, shown on the home page) that gets the per-file emails and LMS-key alerts."
   type        = string

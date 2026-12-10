@@ -38,8 +38,10 @@ locals {
     { name = "MAX_USERS", value = tostring(var.max_users) },
   ]
   session_secret = [{ name = "SESSION_SECRET", valueFrom = aws_secretsmanager_secret.session.arn }]
-  public_url     = "https://${aws_cloudfront_distribution.app.domain_name}"
-  runtime        = { operatingSystemFamily = "LINUX", cpuArchitecture = var.cpu_architecture }
+  # Every address the app is reachable at (for the form-post Origin check).
+  public_url = join(",", compact([
+  "https://${aws_cloudfront_distribution.app.domain_name}", var.domain == "" ? "" : "https://${var.domain}"]))
+  runtime = { operatingSystemFamily = "LINUX", cpuArchitecture = var.cpu_architecture }
 }
 
 # ---------- web: long-running service behind the ALB ----------

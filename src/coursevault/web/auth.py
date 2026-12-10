@@ -42,7 +42,8 @@ def check_same_origin(request: Request):
     """Light CSRF guard for form posts: SameSite=Lax cookies plus an Origin check when the browser sends one."""
     origin = request.headers.get("origin")
     allowed = {request.headers.get("host", "")}
-    if os.environ.get("PUBLIC_URL"):
-        allowed.add(os.environ["PUBLIC_URL"].split("://", 1)[-1].rstrip("/"))
+    for url in os.environ.get("PUBLIC_URL", "").split(","):  # CloudFront address and own domain, if any
+        if url.strip():
+            allowed.add(url.strip().split("://", 1)[-1].rstrip("/"))
     if origin and origin.split("://", 1)[-1] not in allowed:
         raise HTTPException(403, "Cross-site request refused")
