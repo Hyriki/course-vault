@@ -18,6 +18,16 @@ say()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31mError: %s\033[0m\n' "$*" >&2; exit 1; }
 ask()  { local a; read -r -p "$1 " a; echo "$a"; }
 
+# Terraform's AWS provider cannot read the session that `aws login` creates, so we hand it the same
+# short-lived credentials as environment variables. Called again before each long step so they stay fresh.
+USE_LOGIN_EXPORT=0
+refresh_creds() {
+  [ "$USE_LOGIN_EXPORT" = 1 ] || return 0
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+  eval "$(aws configure export-credentials --format env)" || fail "Could not read your AWS sign-in. Run: aws login --region $AWS_REGION"
+}
+tf() { refresh_creds; terraform -chdir="$TF" "$@"; }
+
 check_tools() {
   say "Checking tools"
   command -v aws >/dev/null       || fail "AWS CLI not found. Install: brew install awscli"
@@ -28,6 +38,7 @@ check_tools() {
   fi
   ACCOUNT=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) \
     || fail "AWS CLI is not signed in. Run: aws login --region $AWS_REGION"
+  if [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then USE_LOGIN_EXPORT=1; refresh_creds; fi
   echo "AWS project account $ACCOUNT, Region $AWS_REGION"
 }
 
@@ -60,10 +71,10 @@ up() {
   fi
 
   say "1/4 Terraform init"
-  terraform -chdir="$TF" init -input=false >/dev/null
+  tf init -input=false >/dev/null
 
   say "2/4 Image repositories (ECR)"
-  terraform -chdir="$TF" apply -input=false -auto-approve -target=aws_ecr_repository.repo >/dev/null
+  tf apply -input=false -auto-approve -target=aws_ecr_repository.repo >/dev/null
 
   TAG=$(image_tag)
   say "3/4 Building and pushing images (tag $TAG)"
@@ -71,29 +82,31 @@ up() {
      aws ecr describe-images --repository-name "$NAME-media" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
     echo "Images for $TAG are already in ECR, skipping the build."
   else
+    refresh_creds
     "$ROOT/tools/build-and-push.sh" "$TAG"
   fi
 
   say "4/4 Creating / updating everything else (Terraform apply)"
-  terraform -chdir="$TF" apply -input=false -auto-approve -var "image_tag=$TAG"
+  tf apply -input=false -auto-approve -var "image_tag=$TAG"
 
   say "Waiting for the web and stream services to be healthy"
+  refresh_creds
   aws ecs wait services-stable --cluster "$NAME" --services web stream || echo "(still starting; check ./coursevault status in a minute)"
 
   local url
-  url=$(terraform -chdir="$TF" output -raw web_url)
+  url=$(tf output -raw web_url)
   say "CourseVault is up"
   echo "  Address:   $url   (CloudFront can take ~5 more minutes the very first time)"
   echo "  Sign in:   install the extension once (chrome://extensions > Developer mode > Load unpacked > $ROOT/extension),"
   echo "             open the address, click the extension button > Sign in with BK-LMS"
-  echo "  Dashboard: $(terraform -chdir="$TF" output -raw dashboard)"
+  echo "  Dashboard: $(tf output -raw dashboard)"
   echo "  Remove:    ./coursevault down"
 }
 
 status() {
   check_tools
   [ -f "$TF/terraform.tfstate" ] || fail "Nothing deployed from this folder yet. Run: ./coursevault up"
-  echo "Address: $(terraform -chdir="$TF" output -raw web_url 2>/dev/null || echo '-')"
+  echo "Address: $(tf output -raw web_url 2>/dev/null || echo '-')"
   aws ecs describe-services --cluster "$NAME" --services web stream downloader media \
     --query 'services[].{service:serviceName,running:runningCount,desired:desiredCount}' --output table 2>/dev/null \
     || echo "No ECS services found."
@@ -113,11 +126,11 @@ down() {
   done
 
   say "Allowing Terraform to delete the archive bucket with its contents"
-  terraform -chdir="$TF" apply -input=false -auto-approve -var delete_archive_on_destroy=true \
+  tf apply -input=false -auto-approve -var delete_archive_on_destroy=true \
     -target=aws_s3_bucket.archive >/dev/null
 
   say "Terraform destroy"
-  terraform -chdir="$TF" destroy -input=false -auto-approve -var delete_archive_on_destroy=true
+  tf destroy -input=false -auto-approve -var delete_archive_on_destroy=true
   say "CourseVault is removed. Nothing from it is billed any more."
 }
 
