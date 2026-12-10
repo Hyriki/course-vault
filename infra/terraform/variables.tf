@@ -96,3 +96,9 @@ variable "stream_max_tasks" {
   type    = number
   default = 3
 }
+
+variable "delete_archive_on_destroy" {
+  description = "Let terraform destroy delete the archive bucket with every file version. Set only by ./coursevault down."
+  type        = bool
+  default     = false
+}

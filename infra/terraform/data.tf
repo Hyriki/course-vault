@@ -1,6 +1,6 @@
 resource "aws_s3_bucket" "archive" {
   bucket_prefix = "${var.name}-archive-"
-  force_destroy = false # never lose the archive by accident; empty it by hand before destroy
+  force_destroy = var.delete_archive_on_destroy # false by default: only `./coursevault down` turns it on
 }
 
 resource "aws_s3_bucket_versioning" "archive" {

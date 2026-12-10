@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# CourseVault in one command.
+#
+#   ./coursevault up        deploy or update everything, print the address   (~15-30 min the first time)
+#   ./coursevault status    address and what is running
+#   ./coursevault down      delete everything from AWS, including the archive (asks first)
+#
+# Needs: AWS CLI v2 signed in to the project (aws login --region ap-southeast-2), Terraform >= 1.6,
+# Docker Desktop running. Add -y to skip the "are you sure" question on up.
+set -euo pipefail
+cd "$(dirname "$0")"
+ROOT=$(pwd)
+TF="$ROOT/infra/terraform"
+export AWS_REGION="${AWS_REGION:-ap-southeast-2}" AWS_DEFAULT_REGION="${AWS_REGION:-ap-southeast-2}"
+NAME=coursevault
+
+say()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+fail() { printf '\n\033[1;31mError: %s\033[0m\n' "$*" >&2; exit 1; }
+ask()  { local a; read -r -p "$1 " a; echo "$a"; }
+
+check_tools() {
+  say "Checking tools"
+  command -v aws >/dev/null       || fail "AWS CLI not found. Install: brew install awscli"
+  command -v terraform >/dev/null || fail "Terraform not found. Install: brew tap hashicorp/tap && brew install hashicorp/tap/terraform"
+  if [ "${1:-}" = docker ]; then
+    command -v docker >/dev/null  || fail "Docker not found. Install Docker Desktop."
+    docker info >/dev/null 2>&1   || fail "Docker is not running. Start Docker Desktop and try again."
+  fi
+  ACCOUNT=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) \
+    || fail "AWS CLI is not signed in. Run: aws login --region $AWS_REGION"
+  echo "AWS project account $ACCOUNT, Region $AWS_REGION"
+}
+
+ensure_tfvars() {
+  [ -f "$TF/terraform.tfvars" ] && return
+  say "First run: creating infra/terraform/terraform.tfvars"
+  local email
+  email=$(ask "Email for alerts and new-file emails (Enter to skip):")
+  {
+    echo "notify_email = \"$email\""
+    echo "admin_user   = \"\" # after your first sign-in: m<your LMS user id>, then run ./coursevault up again"
+    echo "max_users    = 50"
+  } > "$TF/terraform.tfvars"
+}
+
+image_tag() {
+  local tag
+  tag=$(git rev-parse --short HEAD 2>/dev/null || echo manual)
+  if [ -n "$(git status --porcelain 2>/dev/null)" ]; then tag="$tag-dirty-$(date +%s)"; fi
+  echo "$tag"
+}
+
+up() {
+  check_tools docker
+  ensure_tfvars
+  if [ "${YES:-}" != 1 ]; then
+    echo
+    echo "This creates CourseVault in your AWS project (about \$2-3 per day while it is up; ./coursevault down removes it)."
+    [ "$(ask 'Continue? [y/N]')" = y ] || exit 0
+  fi
+
+  say "1/4 Terraform init"
+  terraform -chdir="$TF" init -input=false >/dev/null
+
+  say "2/4 Image repositories (ECR)"
+  terraform -chdir="$TF" apply -input=false -auto-approve -target=aws_ecr_repository.repo >/dev/null
+
+  TAG=$(image_tag)
+  say "3/4 Building and pushing images (tag $TAG)"
+  if aws ecr describe-images --repository-name "$NAME-app" --image-ids imageTag="$TAG" >/dev/null 2>&1 &&
+     aws ecr describe-images --repository-name "$NAME-media" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+    echo "Images for $TAG are already in ECR, skipping the build."
+  else
+    "$ROOT/tools/build-and-push.sh" "$TAG"
+  fi
+
+  say "4/4 Creating / updating everything else (Terraform apply)"
+  terraform -chdir="$TF" apply -input=false -auto-approve -var "image_tag=$TAG"
+
+  say "Waiting for the web and stream services to be healthy"
+  aws ecs wait services-stable --cluster "$NAME" --services web stream || echo "(still starting; check ./coursevault status in a minute)"
+
+  local url
+  url=$(terraform -chdir="$TF" output -raw web_url)
+  say "CourseVault is up"
+  echo "  Address:   $url   (CloudFront can take ~5 more minutes the very first time)"
+  echo "  Sign in:   install the extension once (chrome://extensions > Developer mode > Load unpacked > $ROOT/extension),"
+  echo "             open the address, click the extension button > Sign in with BK-LMS"
+  echo "  Dashboard: $(terraform -chdir="$TF" output -raw dashboard)"
+  echo "  Remove:    ./coursevault down"
+}
+
+status() {
+  check_tools
+  [ -f "$TF/terraform.tfstate" ] || fail "Nothing deployed from this folder yet. Run: ./coursevault up"
+  echo "Address: $(terraform -chdir="$TF" output -raw web_url 2>/dev/null || echo '-')"
+  aws ecs describe-services --cluster "$NAME" --services web stream downloader media \
+    --query 'services[].{service:serviceName,running:runningCount,desired:desiredCount}' --output table 2>/dev/null \
+    || echo "No ECS services found."
+}
+
+down() {
+  check_tools
+  [ -f "$TF/terraform.tfstate" ] || fail "Nothing deployed from this folder. (State file infra/terraform/terraform.tfstate is missing.)"
+  echo
+  echo "This deletes CourseVault from AWS: every archived file and version, all accounts, the stored LMS keys,"
+  echo "the logs and the images. It cannot be undone."
+  [ "$(ask 'Type delete to continue:')" = delete ] || { echo "Cancelled."; exit 0; }
+
+  say "Deleting users' LMS keys (Secrets Manager $NAME/users/*)"
+  for arn in $(aws secretsmanager list-secrets --filters Key=name,Values="$NAME/users/" --query 'SecretList[].ARN' --output text); do
+    aws secretsmanager delete-secret --secret-id "$arn" --force-delete-without-recovery >/dev/null && echo "deleted $arn"
+  done
+
+  say "Allowing Terraform to delete the archive bucket with its contents"
+  terraform -chdir="$TF" apply -input=false -auto-approve -var delete_archive_on_destroy=true \
+    -target=aws_s3_bucket.archive >/dev/null
+
+  say "Terraform destroy"
+  terraform -chdir="$TF" destroy -input=false -auto-approve -var delete_archive_on_destroy=true
+  say "CourseVault is removed. Nothing from it is billed any more."
+}
+
+cmd="${1:-help}"; shift || true
+for a in "$@"; do [ "$a" = -y ] && YES=1; done
+case "$cmd" in
+  up) up ;;
+  status) status ;;
+  down) down ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

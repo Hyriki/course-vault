@@ -93,7 +93,18 @@ pip install -r requirements-dev.txt
 python -m pytest -q          # 16 tests; the media test also needs `brew install ffmpeg`
 ```
 
-### 2. Deploy to AWS (first time, ~30 min)
+### 2. Deploy to AWS: one command
+```bash
+./coursevault up        # checks tools and AWS sign-in, builds and pushes the images, creates everything, prints the address
+./coursevault status    # address and running tasks
+./coursevault down      # deletes everything from AWS, including the archive (asks you to type "delete")
+```
+The first `up` asks for an email for alerts and writes `infra/terraform/terraform.tfvars`; it takes about 15-30
+minutes (image build + CloudFront). Run `./coursevault up` again after any code change: it builds a new tag and
+rolls it out. Confirm the "AWS Notification - Subscription Confirmation" email if you gave one.
+
+<details><summary>What the script runs (manual steps)</summary>
+
 ```bash
 cd infra/terraform
 cp terraform.tfvars.example terraform.tfvars     # set your email (admin_user comes after your first sign-in)
@@ -105,10 +116,10 @@ cd infra/terraform
 terraform apply -var image_tag=$(git rev-parse --short HEAD)   # c) everything else
 cd ../..
 ```
-Confirm the "AWS Notification - Subscription Confirmation" email.
+</details>
 
 ### 3. Use it (anyone with a BK-LMS account)
-Send people the address from `terraform output web_url` (`https://<id>.cloudfront.net`). There is no sign-up form
+Send people the address that `./coursevault up` prints (`https://<id>.cloudfront.net`). There is no sign-up form
 and no CourseVault password: **your BK-LMS account is your CourseVault account.**
 1. Open the address and sign in:
    - **With the Chrome extension (easiest):** install it once (`chrome://extensions` → Developer mode →
@@ -124,7 +135,7 @@ and no CourseVault password: **your BK-LMS account is your CourseVault account.*
 4. **Unlink** on the home page deletes the stored key and stops scanning.
 
 For yourself: after your first sign-in, put the `m<id>` username from the home page in `admin_user` in
-`terraform.tfvars` and `terraform apply` again, so new-file emails and key-expired alerts go to you.
+`infra/terraform/terraform.tfvars` and run `./coursevault up` again, so new-file emails and key-expired alerts go to you.
 `max_users` (default 50) stops new accounts beyond that number, so an open link cannot run up the bill.
 
 Each user sees only their own courses, files, versions, videos and watch progress: DynamoDB keys are prefixed
@@ -171,7 +182,7 @@ A $20/month budget alert is created.
 
 - Pause: set `--desired-count 0` on the `web` and `stream` services (workers already idle at 0)
   and disable the schedule.
-- Remove: empty the archive bucket (all versions), then `terraform destroy`.
+- Remove: `./coursevault down`.
 
 ## Responsible use
 
