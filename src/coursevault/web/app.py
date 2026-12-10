@@ -192,14 +192,23 @@ def scan_now(user=Depends(require_user), accounts: Accounts = Depends(get_accoun
         log_event("scan_throttled", username=user)
         return RedirectResponse("/?scan=wait", status_code=303)
     ecs = boto3.client("ecs")
-    resp = ecs.run_task(
-        cluster=os.environ["ECS_CLUSTER"], taskDefinition=os.environ["CRAWLER_TASK_DEF"], count=1,
-        launchType="FARGATE",
-        networkConfiguration={"awsvpcConfiguration": {
-            "subnets": os.environ["TASK_SUBNETS"].split(","),
-            "securityGroups": os.environ["TASK_SECURITY_GROUPS"].split(","), "assignPublicIp": "ENABLED"}},
-        overrides={"containerOverrides": [{"name": "crawler", "environment": [{"name": "SCAN_USER", "value": user}]}]},
-        startedBy="coursevault-web")
+    try:
+        resp = ecs.run_task(
+            cluster=os.environ["ECS_CLUSTER"], taskDefinition=os.environ["CRAWLER_TASK_DEF"], count=1,
+            launchType="FARGATE",
+            networkConfiguration={"awsvpcConfiguration": {
+                "subnets": os.environ["TASK_SUBNETS"].split(","),
+                "securityGroups": os.environ["TASK_SECURITY_GROUPS"].split(","), "assignPublicIp": "ENABLED"}},
+            overrides={"containerOverrides": [{"name": "crawler", "environment": [{"name": "SCAN_USER", "value": user}]}]},
+            startedBy="coursevault-web")
+    except Exception as e:
+        log_event("scan_request_failed", username=user, error=str(e)[:500])
+        accounts.update(user, last_scan_request=None)  # failed start should not use up the cooldown
+        return RedirectResponse("/?scan=error", status_code=303)
+    if resp.get("failures"):
+        log_event("scan_request_failed", username=user, failures=resp["failures"])
+        accounts.update(user, last_scan_request=None)
+        return RedirectResponse("/?scan=error", status_code=303)
     log_event("scan_requested", username=user, tasks=[t["taskArn"] for t in resp.get("tasks", [])],
               failures=resp.get("failures"))
     return RedirectResponse("/?scan=started", status_code=303)

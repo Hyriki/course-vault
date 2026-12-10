@@ -104,3 +104,27 @@ def test_parse_launch_address():
         assert False
     except AccountError:
         pass
+
+
+def test_scan_now_failure_is_friendly(aws, monkeypatch):
+    accounts, _ = setup(aws, monkeypatch)
+    c = login(TestClient(web.app), ALICE_KEY)
+
+    class Ecs:
+        calls = []
+
+        def run_task(self, **kw):
+            Ecs.calls.append(kw)
+            if len(Ecs.calls) == 1:
+                raise RuntimeError("AccessDeniedException: not authorized to perform ecs:RunTask")
+            return {"tasks": [{"taskArn": "arn:task/1"}], "failures": []}
+
+    monkeypatch.setattr(web.boto3, "client", lambda name, *a, **k: Ecs())
+    for k, v in {"ECS_CLUSTER": "c", "CRAWLER_TASK_DEF": "td", "TASK_SUBNETS": "s1", "TASK_SECURITY_GROUPS": "g"}.items():
+        monkeypatch.setenv(k, v)
+    r = c.post("/scan", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/?scan=error"
+    assert "Could not start the scan" in c.get("/?scan=error").text
+    r = c.post("/scan", follow_redirects=False)  # failure did not use up the cooldown
+    assert r.headers["location"] == "/?scan=started"
+    assert Ecs.calls[-1]["overrides"]["containerOverrides"][0]["environment"] == [{"name": "SCAN_USER", "value": "m42"}]

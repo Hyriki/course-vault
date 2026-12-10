@@ -117,7 +117,8 @@ resource "aws_iam_role_policy" "web" {
       # each user's LMS key: created when they link, replaced on re-link, deleted on unlink
       { Effect = "Allow", Action = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DeleteSecret",
       "secretsmanager:TagResource", "secretsmanager:DescribeSecret"], Resource = local.user_secrets },
-      { Effect = "Allow", Action = ["ecs:RunTask"], Resource = aws_ecs_task_definition.crawler.arn_without_revision },
+      # RunTask is checked against the revisioned ARN (family:N), so the family alone never matches
+      { Effect = "Allow", Action = ["ecs:RunTask"], Resource = "${aws_ecs_task_definition.crawler.arn_without_revision}:*" },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.execution.arn, aws_iam_role.crawler.arn] },
       local.ecs_exec_stmt,
     ]
