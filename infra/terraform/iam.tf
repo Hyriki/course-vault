@@ -55,6 +55,8 @@ resource "aws_iam_role_policy" "crawler" {
       { Effect = "Allow", Action = concat(local.ddb_read, local.ddb_write), Resource = local.table_arns },
       { Effect = "Allow", Action = ["sqs:SendMessage"], Resource = aws_sqs_queue.download.arn },
       { Effect = "Allow", Action = ["sns:Publish"], Resource = aws_sns_topic.events.arn },
+      # start downloader tasks right after queuing files (see crawler.DownloaderKick)
+      { Effect = "Allow", Action = ["ecs:DescribeServices", "ecs:UpdateService"], Resource = aws_ecs_service.downloader.id },
       local.read_user_key,
       local.ecs_exec_stmt,
     ]

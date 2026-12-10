@@ -102,3 +102,9 @@ variable "delete_archive_on_destroy" {
   type        = bool
   default     = false
 }
+
+variable "download_concurrency" {
+  description = "Files each downloader task fetches at the same time (I/O-bound, so more than 1 helps)."
+  type        = number
+  default     = 4
+}

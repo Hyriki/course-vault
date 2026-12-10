@@ -5,6 +5,8 @@ Fargate-specific behaviour:
   message's visibility expire so SQS hands it to another task.
 - ECS task scale-in protection while a job runs, so autoscaling does not stop a busy task.
 - A heartbeat extends the message visibility while long jobs (big videos) run.
+- `concurrency` > 1 runs that many polling threads in one task (I/O-bound downloads), sharing
+  one scale-in protection: on while any job runs, off when the last one finishes.
 """
 import json
 import os
@@ -22,7 +24,9 @@ class PermanentError(Exception):
 
 
 class Loop:
-    def __init__(self, queue_url: str, handler, name: str, visibility: int = 300):
+    def __init__(self, queue_url: str, handler, name: str, visibility: int = 300, concurrency: int = 1):
+        self.concurrency = max(1, concurrency)
+        self._busy, self._busy_lock = 0, threading.Lock()
         self.queue_url = queue_url
         self.handler = handler
         self.name = name
@@ -37,21 +41,29 @@ class Loop:
     def run(self):
         signal.signal(signal.SIGTERM, self._stop)
         signal.signal(signal.SIGINT, self._stop)
-        log_event("worker_started", worker=self.name)
+        log_event("worker_started", worker=self.name, concurrency=self.concurrency)
+        threads = [threading.Thread(target=self._poll, daemon=True) for _ in range(self.concurrency - 1)]
+        for t in threads:
+            t.start()
+        self._poll()
+        for t in threads:
+            t.join()
+        log_event("worker_stopped", worker=self.name)
+
+    def _poll(self):
         while not self.stopping.is_set():
             resp = self.sqs.receive_message(QueueUrl=self.queue_url, MaxNumberOfMessages=1, WaitTimeSeconds=20,
                                             VisibilityTimeout=self.visibility,
                                             MessageSystemAttributeNames=["ApproximateReceiveCount"])
             for msg in resp.get("Messages", []):
                 self.handle(msg)
-        log_event("worker_stopped", worker=self.name)
 
     def handle(self, msg: dict):
         body = json.loads(msg["Body"])
         receives = int(msg.get("Attributes", {}).get("ApproximateReceiveCount", 1))
         beat = threading.Event()
         t = threading.Thread(target=self._heartbeat, args=(msg["ReceiptHandle"], beat), daemon=True)
-        set_task_protection(True)
+        self._protect(+1)
         t.start()
         try:
             self.handler(body, receives)
@@ -64,7 +76,13 @@ class Loop:
         finally:
             beat.set()
             t.join(timeout=5)
-            set_task_protection(False)
+            self._protect(-1)
+
+    def _protect(self, delta: int):
+        with self._busy_lock:
+            self._busy += delta
+            if (delta > 0 and self._busy == 1) or (delta < 0 and self._busy == 0):
+                set_task_protection(self._busy > 0)
 
     def _heartbeat(self, receipt: str, done: threading.Event):
         while not done.wait(self.visibility / 3):

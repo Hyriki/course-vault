@@ -21,7 +21,8 @@ from .store import Store
 
 
 def run(moodle: Moodle, store: Store, sqs, queue_url: str, sns=None, topic_arn: str = "",
-        course_filter: str = "", max_bytes: int = 5 * 1024**3) -> dict:
+        course_filter: str = "", max_bytes: int = 5 * 1024**3, kick=None) -> dict:
+    """kick(n): called with the running number of queued files, to start downloaders right away."""
     scan_id = utc_now() + "-" + uuid.uuid4().hex[:6]
     started = time.monotonic()
     totals = {"courses": 0, "new": 0, "changed": 0, "unchanged": 0, "removed": 0, "skipped": 0}
@@ -56,6 +57,8 @@ def run(moodle: Moodle, store: Store, sqs, queue_url: str, sns=None, topic_arn: 
         for item in plan.removed:
             store.mark_removed(course["id"], item["file_key"], scan_id)
         _send(sqs, queue_url, batch)
+        if kick and batch:
+            kick(totals["new"] + totals["changed"] + len(plan.new) + len(plan.changed))
         store.put_course(course["id"], course.get("fullname", str(course["id"])), scan_id)
         counts = {k: len(getattr(plan, k)) for k in ("new", "changed", "unchanged", "removed", "skipped")}
         for k, v in counts.items():
@@ -79,14 +82,41 @@ def _send(sqs, queue_url: str, messages: list[dict]):
             {"Id": str(n), "MessageBody": json.dumps(m)} for n, m in enumerate(chunk)])
 
 
-def scan_user(user: str, s, accounts: Accounts, sqs, sns) -> int:
+class DownloaderKick:
+    """Start downloader tasks as soon as files are queued.
+
+    The queue-depth alarm alone is slow from zero: SQS metrics for an idle queue can take several
+    minutes to reach CloudWatch. So the crawler, which knows it just queued N files, raises the
+    downloader service's desired count itself (never lowers it). The idle alarm still scales it
+    back to 0 when the queue is empty.
+    """
+
+    def __init__(self, ecs, cluster: str, service: str, max_tasks: int, per_task: int = 15):
+        self.ecs, self.cluster, self.service, self.max, self.per_task = ecs, cluster, service, max_tasks, per_task
+        self.done = 0
+
+    def __call__(self, queued: int):
+        want = min(self.max, max(1, -(-queued // self.per_task)))
+        if want <= self.done:
+            return
+        try:
+            svc = self.ecs.describe_services(cluster=self.cluster, services=[self.service])["services"][0]
+            if svc["desiredCount"] < want:
+                self.ecs.update_service(cluster=self.cluster, service=self.service, desiredCount=want)
+                log_event("downloader_kicked", desired=want, was=svc["desiredCount"], queued=queued)
+            self.done = want
+        except Exception:
+            log_exception("downloader_kick_failed")
+
+
+def scan_user(user: str, s, accounts: Accounts, sqs, sns, kick=None) -> int:
     token = user_token(user, s)
     if not token:
         log_event("scan_skipped", user=user, reason="no LMS key linked")
         return 0
     try:
         run(Moodle(s.moodle_url, token, s.request_interval), Store(s.table, user=user), sqs, s.download_queue_url,
-            sns if user == s.admin_user else None, s.topic_arn, s.course_filter, s.max_file_bytes)
+            sns if user == s.admin_user else None, s.topic_arn, s.course_filter, s.max_file_bytes, kick)
         accounts.update(user, token_invalid=None)
         return 0
     except TokenInvalid as e:
@@ -108,7 +138,12 @@ def main() -> int:
     accounts = Accounts(s.table)
     only = os.environ.get("SCAN_USER", "")
     users = [only] if only else accounts.usernames()
-    codes = [scan_user(u, s, accounts, sqs, sns) for u in users]  # one user at a time keeps LMS load low
+    kick = None
+    if os.environ.get("ECS_CLUSTER"):
+        kick = DownloaderKick(boto3.client("ecs"), os.environ["ECS_CLUSTER"],
+                              os.environ.get("DOWNLOADER_SERVICE", "downloader"),
+                              int(os.environ.get("DOWNLOADER_MAX_TASKS", "5")))
+    codes = [scan_user(u, s, accounts, sqs, sns, kick) for u in users]  # one user at a time keeps LMS load low
     return max(codes, default=0)
 
 

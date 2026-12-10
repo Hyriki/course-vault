@@ -99,3 +99,49 @@ def test_users_do_not_see_each_other(aws, contents):
     assert bob.search("intro") == [] and alice.search("intro")
     keys = [o["Key"] for o in aws["s3"].list_objects_v2(Bucket="archive")["Contents"]]
     assert keys and all(k.startswith("users/alice/") for k in keys)
+
+
+def test_crawler_kicks_downloaders(aws, contents):
+    from coursevault.crawler import DownloaderKick
+
+    class Ecs:
+        desired, updates = 0, []
+
+        def describe_services(self, **kw):
+            return {"services": [{"desiredCount": Ecs.desired}]}
+
+        def update_service(self, **kw):
+            Ecs.desired = kw["desiredCount"]
+            Ecs.updates.append(kw["desiredCount"])
+
+    kick = DownloaderKick(Ecs(), "c", "downloader", max_tasks=5, per_task=15)
+    store = Store("coursevault", aws["ddb"], user="alice")
+    crawler.run(FakeMoodle(contents, {}), store, aws["sqs"], aws["download"], max_bytes=10_000, kick=kick)
+    assert Ecs.updates == [1]          # 2 files queued -> 1 task, started without waiting for the alarm
+    kick(40)
+    assert Ecs.updates == [1, 3]       # more work -> more tasks
+    kick(10_000)
+    assert Ecs.updates[-1] == 5        # never above the max
+    kick(1)
+    assert Ecs.updates[-1] == 5        # never lowers it
+
+
+def test_concurrent_loop_handles_all_messages(aws):
+    import threading
+    from coursevault.worker_loop import Loop
+    for i in range(12):
+        aws["sqs"].send_message(QueueUrl=aws["download"], MessageBody=json.dumps({"key": str(i)}))
+    seen, lock = [], threading.Lock()
+    loop = Loop(aws["download"], None, "test", visibility=60, concurrency=4)
+    loop.sqs = aws["sqs"]
+
+    def handler(body, receives):
+        with lock:
+            seen.append(body["key"])
+            if len(seen) == 12:
+                loop.stopping.set()
+    loop.handler = handler
+    threading.Timer(60, loop.stopping.set).start()  # safety net
+    loop.run()
+    assert sorted(seen, key=int) == [str(i) for i in range(12)]
+    assert loop._busy == 0

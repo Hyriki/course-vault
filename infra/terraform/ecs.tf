@@ -120,11 +120,15 @@ resource "aws_ecs_task_definition" "crawler" {
     cpu_architecture        = local.runtime.cpuArchitecture
   }
   container_definitions = jsonencode([{
-    name        = "crawler"
-    image       = local.app_image
-    essential   = true
-    command     = ["python", "-m", "coursevault.crawler"]
-    environment = local.common_env
+    name      = "crawler"
+    image     = local.app_image
+    essential = true
+    command   = ["python", "-m", "coursevault.crawler"]
+    environment = concat(local.common_env, [
+      { name = "ECS_CLUSTER", value = aws_ecs_cluster.main.name },
+      { name = "DOWNLOADER_SERVICE", value = "downloader" },
+      { name = "DOWNLOADER_MAX_TASKS", value = tostring(var.downloader_max_tasks) },
+    ])
     logConfiguration = { logDriver = "awslogs", options = {
     awslogs-group = aws_cloudwatch_log_group.svc["crawler"].name, awslogs-region = var.region, awslogs-stream-prefix = "crawler" } }
   }])
@@ -149,7 +153,7 @@ resource "aws_ecs_task_definition" "downloader" {
     image       = local.app_image
     essential   = true
     command     = ["python", "-m", "coursevault.downloader"]
-    environment = local.common_env
+    environment = concat(local.common_env, [{ name = "DOWNLOAD_CONCURRENCY", value = tostring(var.download_concurrency) }])
     stopTimeout = 120 # time to finish or hand back the current file on scale-in / Spot interruption
     logConfiguration = { logDriver = "awslogs", options = {
     awslogs-group = aws_cloudwatch_log_group.svc["downloader"].name, awslogs-region = var.region, awslogs-stream-prefix = "downloader" } }

@@ -46,15 +46,16 @@ class Downloader:
     def __call__(self, msg: dict, receives: int = 1):
         if not msg.get("user"):
             raise PermanentError("message has no user")
-        self.moodle, self.store = self.moodle_for(msg["user"]), self.store_for(msg["user"])
+        # Locals, not attributes: several threads share this handler (DOWNLOAD_CONCURRENCY).
+        moodle, store = self.moodle_for(msg["user"]), self.store_for(msg["user"])
         os.makedirs(self.work_dir, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=self.work_dir) as tmp:
-            sha, size = self._download(msg, tmp)
+            sha, size = self._download(moodle, msg, tmp)
             tmp.flush()
-            current = self.store.get_file(msg["course_id"], msg["key"]) or {}
+            current = store.get_file(msg["course_id"], msg["key"]) or {}
             if current.get("current_sha256") == sha:
                 # Lecturer touched the file but the bytes are identical: no new version.
-                self.store.set_current(msg["course_id"], msg["key"], status="archived",
+                store.set_current(msg["course_id"], msg["key"], status="archived",
                                        archived_modified=msg["timemodified"], archived_size=size,
                                        archived_remote_size=msg["filesize"])
                 log_event("file_unchanged", key=msg["key"])
@@ -65,11 +66,11 @@ class Downloader:
                                      Metadata={"moodle-key": msg["key"][:200], "sha256": sha})
             version_id = put.get("VersionId", "null")
         archived_at = utc_now()
-        is_new = self.store.add_version(msg["key"], msg["timemodified"], sha, s3_key=key, s3_version=version_id,
+        is_new = store.add_version(msg["key"], msg["timemodified"], sha, s3_key=key, s3_version=version_id,
                                         size=size, archived_at=archived_at, filename=msg["filename"],
                                         course_id=msg["course_id"], course_name=msg["course_name"],
                                         change=msg.get("change", "NEW"))
-        self.store.set_current(msg["course_id"], msg["key"], status="archived", current_sha256=sha,
+        store.set_current(msg["course_id"], msg["key"], status="archived", current_sha256=sha,
                                current_s3_key=key, current_s3_version=version_id, archived_modified=msg["timemodified"],
                                archived_size=size, archived_remote_size=msg["filesize"], archived_at=archived_at,
                                name_lc=msg["filename"].lower())
@@ -85,10 +86,10 @@ class Downloader:
             self.sns.publish(TopicArn=self.topic_arn, Subject=f"[CourseVault] New file in {msg['course_name']}"[:100],
                              Message=f"{msg['filename']} was {verb} in {msg['course_name']} / {msg['section']}.")
 
-    def _download(self, msg: dict, out) -> tuple[str, int]:
-        url = self.moodle.download_url(msg["fileurl"])
+    def _download(self, moodle, msg: dict, out) -> tuple[str, int]:
+        url = moodle.download_url(msg["fileurl"])
         digest, size = hashlib.sha256(), 0
-        with self.moodle.http.get(url, stream=True, timeout=(10, 120)) as r:
+        with moodle.http.get(url, stream=True, timeout=(10, 120)) as r:
             if r.status_code in (403, 404):
                 raise PermanentError(f"HTTP {r.status_code} for {msg['filename']}")
             r.raise_for_status()
@@ -126,7 +127,8 @@ def main() -> int:
     handler = Downloader(moodle_for, store_for, boto3.client("s3"), s.bucket, boto3.client("sqs"),
                          s.process_queue_url, boto3.client("sns"), s.topic_arn, s.max_file_bytes, s.work_dir,
                          s.admin_user)
-    Loop(s.download_queue_url, handler, "downloader", visibility=300).run()
+    Loop(s.download_queue_url, handler, "downloader", visibility=300,
+         concurrency=int(os.environ.get("DOWNLOAD_CONCURRENCY", "4"))).run()
     return 0
 
 
