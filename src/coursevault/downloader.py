@@ -13,6 +13,7 @@ import time
 
 import boto3
 
+from .catalog import file_type, parse_course
 from .config import settings, user_token
 from .log import log_event, utc_now
 from .moodle import Moodle
@@ -23,10 +24,17 @@ PROCESSABLE = re.compile(r"^(video/|application/pdf$)")
 
 
 def s3_key(msg: dict) -> str:
+    """users/<u>/courses/<Course (CODE)>/<HKxxx|Video|Khác>/<file type>/<section>/<cmid-module>/<path>/<file>.
+
+    The semester level is always there in S3 so keys never move when a course shows up in another
+    semester later; the web app hides it for courses that have only one semester.
+    """
     def clean(text: str) -> str:
         return re.sub(r"[^\w.\- ()]+", "_", text).strip()[:120] or "_"
+    info = parse_course(msg["course_name"])
     return "/".join([
-        "users", msg["user"], "courses", f"{msg['course_id']}-{clean(msg['course_name'])}", clean(msg["section"]),
+        "users", msg["user"], "courses", clean(info.folder), clean(info.semester),
+        clean(file_type(msg["filename"], msg.get("mimetype", ""))), clean(msg["section"]),
         f"{msg['cmid']}-{clean(msg['module_name'])}", *[clean(p) for p in msg["filepath"].strip("/").split("/") if p],
         clean(msg["filename"]),
     ])

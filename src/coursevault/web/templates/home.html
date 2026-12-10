@@ -10,8 +10,10 @@
 {% for v in recent %}<tr><td><a href="/file?course_id={{ v.course_id }}&key={{ v.file_key|urlencode }}">{{ v.filename }}</a></td>
 <td>{{ v.course_name }}</td><td><span class="tag">{{ v.change }}</span></td><td class="muted">{{ v.archived_at }}</td></tr>
 {% else %}<tr><td colspan="4" class="muted">Nothing archived yet. Press "Scan now".</td></tr>{% endfor %}</table></div>
-<div class="card"><h2>Courses</h2><table>{% for c in courses %}
-<tr><td><a href="/course/{{ c.course_id }}">{{ c.name }}</a></td><td class="muted">last scan {{ c.last_scan }}</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Môn học theo học kỳ</h2><p class="muted"><a href="/library">Mở kho lưu trữ theo thư mục →</a></p>
+{% for g in semesters %}<details class="folder"{% if loop.first %} open{% endif %}><summary><b>{{ g.label }}</b> <span class="muted">({{ g.courses|length }})</span></summary><table>
+{% for c in g.courses %}<tr><td><a href="/course/{{ c.course_id }}">{{ c.name }}</a></td><td class="muted">{{ c.code }}</td></tr>{% endfor %}</table></details>
+{% else %}<p class="muted">Chưa scan môn nào.</p>{% endfor %}</div>
 <div class="card"><h2>Recent scans</h2><table><tr><th>Scan</th><th>Courses</th><th>New</th><th>Changed</th><th>Removed</th><th>Seconds</th></tr>
 {% for s in scans %}<tr><td class="muted">{{ s.sk }}</td><td>{{ s.courses }}</td><td>{{ s.new }}</td><td>{{ s.changed }}</td><td>{{ s.removed }}</td><td>{{ s.seconds }}</td></tr>{% endfor %}</table></div>
 <div class="card"><h2>Your account</h2>

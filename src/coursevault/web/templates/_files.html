@@ -1,0 +1,9 @@
+{% macro size(n) %}{% if n %}{% set n = n|int %}{% if n >= 1073741824 %}{{ '%.1f'|format(n/1073741824) }} GB{% elif n >= 1048576 %}{{ '%.1f'|format(n/1048576) }} MB{% else %}{{ (n/1024)|round(0)|int }} KB{% endif %}{% endif %}{% endmacro %}
+{% macro file_table(files) %}<table>
+{% for f in files %}<tr><td><a href="/file?course_id={{ f.course_id }}&key={{ f.file_key|urlencode }}">{{ f.filename }}</a>
+<div class="muted">{{ f.section }} · {{ f.module_name }}</div></td><td><span class="tag {{ f.status }}">{{ f.status }}</span></td>
+<td class="muted">{{ size(f.archived_size or f.remote_size) }}</td>
+<td>{% if f.current_s3_key and (f.mimetype or '').startswith('video/') %}<a href="/watch?course_id={{ f.course_id }}&key={{ f.file_key|urlencode }}">watch</a> · {% endif %}{% if f.current_s3_key %}<a href="/download?key={{ f.current_s3_key|urlencode }}&version={{ f.current_s3_version }}">download</a>{% endif %}</td></tr>
+{% endfor %}</table>{% endmacro %}
+{% macro type_folders(types) %}{% for kind, files in types %}<details class="folder"><summary>📁 {{ kind }} <span class="muted">({{ files|length }})</span></summary>
+{{ file_table(files) }}</details>{% endfor %}{% endmacro %}

@@ -79,9 +79,10 @@ def test_missing_file_is_permanent(aws, contents):
 
 
 def test_s3_key_is_readable():
-    key = s3_key({"user": "alice", "course_id": 1, "course_name": "Cloud: CO3141", "section": "Week 1", "cmid": 5,
-                  "module_name": "Slides", "filepath": "/a/b/", "filename": "lec 1.pdf"})
-    assert key == "users/alice/courses/1-Cloud_ CO3141/Week 1/5-Slides/a/b/lec 1.pdf"
+    key = s3_key({"user": "alice", "course_id": 1, "course_name": "Cloud computing (CO3141)_THOẠI NAM (CLC_HK261) [CC01]",
+                  "section": "Week 1", "cmid": 5, "module_name": "Slides", "filepath": "/a/b/", "filename": "lec 1.pdf",
+                  "mimetype": "application/pdf"})
+    assert key == "users/alice/courses/Cloud computing (CO3141)/HK261/Tài liệu/Week 1/5-Slides/a/b/lec 1.pdf"
 
 
 def test_users_do_not_see_each_other(aws, contents):

@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% from "_files.html" import type_folders %}{% block title %}Kho lưu trữ · CourseVault{% endblock %}{% block content %}
+<h1>Kho lưu trữ</h1>
+<p class="muted">Mỗi môn là một thư mục. Môn học có ở nhiều học kỳ (hoặc có kho video riêng) được chia thêm thư mục theo học kỳ.
+Trong cùng, file được chia theo loại.</p>
+{% for s in tree %}<details class="card folder"{% if open == s.code %} open{% endif %}><summary><b>📁 {{ s.folder }}</b> <span class="muted">({{ s.count }} file{% if s.multi %} · {{ s.semesters|length }} học kỳ{% endif %})</span></summary>
+{% if s.multi %}{% for sem in s.semesters %}<details class="folder" style="margin-left:12px"><summary>📁 {{ sem.label }} <span class="muted">({{ sem.count }})</span></summary>
+<div style="margin-left:12px">{{ type_folders(sem.types) }}</div></details>{% endfor %}
+{% else %}<div style="margin-left:12px">{{ type_folders(s.semesters[0].types) }}</div>{% endif %}
+</details>{% else %}<p class="muted">Chưa có gì. Bấm "Scan now".</p>{% endfor %}
+{% endblock %}

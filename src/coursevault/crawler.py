@@ -59,7 +59,8 @@ def run(moodle: Moodle, store: Store, sqs, queue_url: str, sns=None, topic_arn: 
         _send(sqs, queue_url, batch)
         if kick and batch:
             kick(totals["new"] + totals["changed"] + len(plan.new) + len(plan.changed))
-        store.put_course(course["id"], course.get("fullname", str(course["id"])), scan_id)
+        store.put_course(course["id"], course.get("fullname", str(course["id"])), scan_id,
+                         course.get("shortname", "") or "", course.get("idnumber", "") or "")
         counts = {k: len(getattr(plan, k)) for k in ("new", "changed", "unchanged", "removed", "skipped")}
         for k, v in counts.items():
             totals[k] += v

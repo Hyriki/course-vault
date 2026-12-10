@@ -128,3 +128,30 @@ def test_scan_now_failure_is_friendly(aws, monkeypatch):
     r = c.post("/scan", follow_redirects=False)  # failure did not use up the cooldown
     assert r.headers["location"] == "/?scan=started"
     assert Ecs.calls[-1]["overrides"]["containerOverrides"][0]["environment"] == [{"name": "SCAN_USER", "value": "m42"}]
+
+
+def test_semesters_and_library_folders(aws, monkeypatch):
+    setup(aws, monkeypatch)
+    c = login(TestClient(web.app), ALICE_KEY)
+    store = Store("coursevault", aws["ddb"], user="m42")
+    courses = {1: "Cloud computing (CO3141)_THOẠI NAM (CLC_HK261) [CC01]", 2: "Cloud computing (CO3141)_Video",
+               3: "Operating Systems (CO2017)_LÊ THANH VÂN (CLC_HK242) [CC03]"}
+    files = [(1, "lec1.pdf", "application/pdf"), (2, "week1.mp4", "video/mp4"), (3, "os.pptx", ""), (3, "lab.zip", "")]
+    for cid, name in courses.items():
+        store.put_course(cid, name, "s1")
+    for i, (cid, fn, mt) in enumerate(files):
+        store.upsert_seen({"course_id": cid, "key": f"{cid}:{i}:/{fn}", "course_name": courses[cid], "section": "W1",
+                           "module_name": "M", "module_type": "resource", "filename": fn, "filepath": "/",
+                           "mimetype": mt, "filesize": 3, "timemodified": 1}, "s1", "archived")
+    home = c.get("/").text
+    assert home.index("HK261 · Học kỳ 1 2026-2027") < home.index("HK242") < home.index("Video bài giảng")
+    lib = c.get("/library").text
+    assert "Cloud computing (CO3141)" in lib and "Operating Systems (CO2017)" in lib
+    cloud = lib[lib.index("Cloud computing (CO3141)"):lib.index("Operating Systems (CO2017)")]
+    assert "HK261" in cloud and "Video bài giảng" in cloud      # two "semesters" -> semester folders
+    assert "📁 Tài liệu" in cloud and "📁 Video" in cloud
+    os_part = lib[lib.index("Operating Systems (CO2017)"):]
+    assert "HK242 ·" not in os_part                             # one semester -> no semester folder
+    assert "📁 Slide" in os_part and "📁 Code &amp; nén" in os_part
+    page = c.get("/course/3").text
+    assert "📁 Slide" in page and "os.pptx" in page

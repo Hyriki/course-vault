@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from ..catalog import TYPES, by_semester, file_type, parse_course, subjects
 from ..accounts import AccountError, Accounts, TokenVault, parse_lms_key
 from ..config import settings
 from ..log import log_event
@@ -124,18 +125,42 @@ def home(request: Request, user=Depends(require_user), store: Store = Depends(ge
          accounts: Accounts = Depends(get_accounts)):
     account = accounts.get(user) or {}
     return render(request, "home.html", {
-        "account": account, "courses": store.courses(), "recent": store.recent_versions(30),
+        "account": account, "semesters": by_semester(store.courses()), "recent": store.recent_versions(30),
         "scans": store.scans(5), "watching": store.continue_watching(user)})
+
+
+def _by_type(files: list[dict]) -> list[tuple[str, list[dict]]]:
+    groups: dict[str, list] = {}
+    for f in files:
+        groups.setdefault(file_type(f.get("filename", ""), f.get("mimetype", "")), []).append(f)
+    for v in groups.values():
+        v.sort(key=lambda f: (f.get("section", ""), f.get("module_name", ""), f.get("filename", "")))
+    return [(k, groups[k]) for k in TYPES if k in groups]
 
 
 @app.get("/course/{course_id}")
 def course(request: Request, course_id: int, user=Depends(require_user), store: Store = Depends(get_store)):
-    files = sorted(store.files_in_course(course_id), key=lambda f: (f.get("section", ""), f.get("module_name", ""), f.get("filename", "")))
-    sections: dict[str, list] = {}
-    for f in files:
-        sections.setdefault(f.get("section", ""), []).append(f)
-    name = files[0]["course_name"] if files else str(course_id)
-    return render(request, "course.html", {"course_id": course_id, "name": name, "sections": sections})
+    meta = next((c for c in store.courses() if int(c["course_id"]) == course_id), None)
+    files = store.files_in_course(course_id)
+    if not meta and not files:
+        raise HTTPException(404)
+    name = meta["name"] if meta else files[0]["course_name"]
+    return render(request, "course.html", {"course_id": course_id, "name": name, "info": parse_course(name),
+                                           "types": _by_type(files)})
+
+
+@app.get("/library")
+def library(request: Request, open: str = "", user=Depends(require_user), store: Store = Depends(get_store)):
+    """Folders: course (CODE) / [semester, when there are several] / file type / files."""
+    tree = []
+    for s in subjects(store.courses()):
+        total = 0
+        for sem in s["semesters"]:
+            files = [f for cid in sem["course_ids"] for f in store.files_in_course(cid)]
+            sem["types"], sem["count"] = _by_type(files), len(files)
+            total += len(files)
+        tree.append({**s, "count": total})
+    return render(request, "library.html", {"tree": tree, "open": open})
 
 
 @app.get("/file")

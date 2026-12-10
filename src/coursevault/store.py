@@ -34,9 +34,10 @@ class Store:
         self.ns = f"U#{user}#"
 
     # ---- courses ---------------------------------------------------------
-    def put_course(self, course_id: int, name: str, scan_id: str):
+    def put_course(self, course_id: int, name: str, scan_id: str, shortname: str = "", idnumber: str = ""):
         self.table.put_item(Item={"pk": self.ns + "COURSES", "sk": f"COURSE#{course_id}", "type": "course",
-                                  "course_id": course_id, "name": name, "last_scan": scan_id})
+                                  "course_id": course_id, "name": name, "shortname": shortname,
+                                  "idnumber": idnumber, "last_scan": scan_id})
 
     def courses(self) -> list[dict]:
         items, kwargs = [], {"KeyConditionExpression": Key("pk").eq(self.ns + "COURSES")}
