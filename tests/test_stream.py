@@ -109,3 +109,37 @@ def test_watch_page_uses_hls(aws, monkeypatch):
         web.app.dependency_overrides.pop(web.get_store, None)
     assert page.status_code == 200
     assert f"/stream/hls/{SHA}/index.m3u8" in page.text and "90 min" in page.text
+
+
+def test_download_all_folder_as_zip(aws, monkeypatch):
+    import io
+    import zipfile
+    c, store = client(aws, monkeypatch)
+    names = {1: "Cloud computing (CO3141)_THOẠI NAM (CLC_HK261) [CC01]", 2: "Cloud computing (CO3141)_Video"}
+    files = [(1, "lec1.pdf", b"PDF1"), (1, "slides.pptx", b"PPT"), (2, "week1.mp4", bytes(700_000))]
+    for cid, n in names.items():
+        store.put_course(cid, n, "s1")
+    for i, (cid, fn, data) in enumerate(files):
+        key = f"{U}/courses/x/{fn}"
+        ver = aws["s3"].put_object(Bucket="archive", Key=key, Body=data)["VersionId"]
+        store.upsert_seen({"course_id": cid, "key": f"{cid}:{i}:/{fn}", "course_name": names[cid], "section": "Week 1",
+                           "module_name": "M", "module_type": "resource", "filename": fn, "filepath": "/",
+                           "mimetype": "", "filesize": len(data), "timemodified": 1}, "s1", "archived")
+        store.set_current(cid, f"{cid}:{i}:/{fn}", current_s3_key=key, current_s3_version=ver)
+
+    r = c.get("/stream/zip", params={"code": "CO3141"})
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert sorted(z.namelist()) == [
+        "Cloud computing (CO3141)/HK261/Slide/Week 1/slides.pptx",
+        "Cloud computing (CO3141)/HK261/Tài liệu/Week 1/lec1.pdf",
+        "Cloud computing (CO3141)/Video/Video/Week 1/week1.mp4"]
+    assert z.read("Cloud computing (CO3141)/HK261/Tài liệu/Week 1/lec1.pdf") == b"PDF1"
+    assert len(z.read("Cloud computing (CO3141)/Video/Video/Week 1/week1.mp4")) == 700_000
+
+    one = zipfile.ZipFile(io.BytesIO(c.get("/stream/zip", params={"code": "CO3141", "semester": "HK261", "kind": "Slide"}).content))
+    assert one.namelist() == ["Cloud computing (CO3141)/HK261/Week 1/slides.pptx"]
+    by_course = zipfile.ZipFile(io.BytesIO(c.get("/stream/zip", params={"course_id": 1}).content))
+    assert len(by_course.namelist()) == 2
+    assert c.get("/stream/zip", params={"code": "NOPE"}).status_code == 404
+    assert TestClient(stream.app).get("/stream/zip", params={"code": "CO3141"}).status_code == 401

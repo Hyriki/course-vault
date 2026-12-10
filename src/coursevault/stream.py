@@ -13,6 +13,8 @@ from S3 in small chunks with constant memory, and scales on the ALB's request co
 """
 import os
 import re
+import zipfile
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import ClientError
@@ -20,6 +22,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+from .catalog import file_type, parse_course, subjects
 from .config import settings
 from .log import log_event
 from .store import Store
@@ -107,6 +110,117 @@ def hls(sha: str, name: str, user=Depends(require_user)):
     cache = "private, max-age=60" if name.endswith(".m3u8") else "private, max-age=86400, immutable"
     return StreamingResponse(_chunks(obj["Body"]), media_type=media,
                              headers={"Content-Length": str(obj["ContentLength"]), "Cache-Control": cache})
+
+
+# ---- "Download All": one folder of the archive as a zip, streamed ----------------------------------
+# Built on the fly from S3 while the browser downloads it: nothing is staged on disk or in memory
+# beyond one chunk, so a folder of lecture videos (many GB) streams for as long as it takes. This is
+# exactly what a Lambda response (6 MB buffered / 200 MB streamed, 15 min max) cannot do.
+
+class _Pipe:
+    """Unseekable file object for ZipFile: collects what it writes so the generator can yield it."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.pos = 0
+
+    def write(self, b):
+        self.buf += b
+        self.pos += len(b)
+        return len(b)
+
+    def tell(self):
+        return self.pos
+
+    def flush(self):
+        pass
+
+    def take(self) -> bytes:
+        out, self.buf = bytes(self.buf), bytearray()
+        return out
+
+
+def _clean(part: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]+', "_", str(part)).strip() or "_"
+
+
+def folder_files(store: Store, code: str = "", semester: str = "", kind: str = "", course_id: int | None = None):
+    """(zip name, [(path in zip, s3 key, s3 version)]) for an archive folder, same layout as /library."""
+    subs = subjects(store.courses())
+    if course_id is not None:
+        name = next((c["name"] for c in store.courses() if int(c["course_id"]) == course_id), str(course_id))
+        info = parse_course(name)
+        picked = [(info.folder, [(None, [course_id])])]
+        zip_name = f"{info.folder} {info.semester}"
+    else:
+        sub = next((x for x in subs if x["code"] == code), None)
+        if not sub:
+            raise HTTPException(404)
+        sems = [x for x in sub["semesters"] if not semester or x["semester"] == semester]
+        if not sems:
+            raise HTTPException(404)
+        picked = [(sub["folder"], [(x["semester"] if sub["multi"] else None, x["course_ids"]) for x in sems])]
+        zip_name = " ".join(p for p in (sub["folder"], semester, kind) if p)
+    entries, seen = [], set()
+    for folder, sems in picked:
+        for sem, course_ids in sems:
+            for cid in course_ids:
+                for f in store.files_in_course(cid):
+                    if not f.get("current_s3_key"):
+                        continue
+                    t = file_type(f.get("filename", ""), f.get("mimetype", ""))
+                    if kind and t != kind:
+                        continue
+                    parts = [folder] + ([sem] if sem else []) + ([] if kind else [t]) + [f.get("section") or "_", f["filename"]]
+                    path = "/".join(_clean(x) for x in parts)
+                    if path in seen:  # same file name twice in a section: keep both
+                        root, ext = os.path.splitext(path)
+                        path = f"{root} ({len(seen)}){ext}"
+                    seen.add(path)
+                    entries.append((path, f["current_s3_key"], f.get("current_s3_version")))
+    return zip_name, sorted(entries)
+
+
+@app.get("/stream/zip")
+def download_folder(code: str = "", semester: str = "", kind: str = "", course_id: int | None = None,
+                    user=Depends(require_user), store: Store = Depends(get_store)):
+    zip_name, entries = folder_files(store, code, semester, kind, course_id)
+    if not entries:
+        raise HTTPException(404, "No archived files in this folder yet")
+    prefix = f"users/{user}/"
+
+    def generate():
+        pipe = _Pipe()
+        sent = 0
+        with zipfile.ZipFile(pipe, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for path, key, version in entries:
+                if not key.startswith(prefix):
+                    continue  # never anything outside this user's archive
+                params = {"Bucket": bucket(), "Key": key}
+                if version and version != "null":
+                    params["VersionId"] = version
+                try:
+                    body = s3().get_object(**params)["Body"]
+                except ClientError:
+                    log_event("zip_entry_missing", key=key)
+                    continue
+                with zf.open(path, "w", force_zip64=True) as out:
+                    for chunk in body.iter_chunks(CHUNK):
+                        out.write(chunk)
+                        data = pipe.take()
+                        sent += len(data)
+                        yield data
+                body.close()
+                yield pipe.take()
+        tail = pipe.take()
+        sent += len(tail)
+        yield tail
+        log_event("zip_served", files=len(entries), bytes=sent, folder=zip_name)
+
+    filename = _clean(zip_name) + ".zip"
+    return StreamingResponse(generate(), media_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename=\"archive.zip\"; filename*=UTF-8''{quote(filename)}",
+        "Cache-Control": "private, no-store"})
 
 
 class Progress(BaseModel):

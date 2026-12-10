@@ -14,10 +14,13 @@
  .narrow{max-width:420px;margin:40px auto} .narrow label{display:block;margin:12px 0 4px;font-size:14px} .narrow input{width:100%;box-sizing:border-box}
  .error{background:#fde8e8;padding:8px 12px;border-radius:6px} .note{background:#fff4d6;padding:8px 12px;border-radius:6px}
  details.folder>summary{cursor:pointer;padding:6px 0} details.folder table{margin:4px 0 8px 18px;width:calc(100% - 18px)}
+ a.icon{color:#1b3a6b;display:inline-flex;vertical-align:middle;padding:2px} a.icon:hover{color:#0b63ce}
+ a.zip{font-size:12px;font-weight:600;color:#1b3a6b;background:#e8eefc;border-radius:6px;padding:2px 8px;margin-left:8px;text-decoration:none;display:inline-flex;gap:4px;align-items:center;vertical-align:middle}
+ a.zip svg{width:13px;height:13px} a.zip:hover{background:#d4e0fb}
  code{background:#eef1f7;padding:1px 4px;border-radius:4px;word-break:break-all} ol li{margin-bottom:8px}
 </style></head><body>
 <header><a href="/">CourseVault</a>
-{% if user %}<a href="/library" style="font-weight:400">Kho lưu trữ</a>
+{% if user %}<a href="/library" style="font-weight:400">Archive</a>
 <form action="/search"><input name="q" placeholder="Search files and PDF text" value="{{ q or '' }}"><button>Search</button></form>
 <form method="post" action="/scan" style="margin-left:0"><button>Scan now</button></form>
 <form method="post" action="/logout" style="margin-left:0"><button>Log out</button></form>

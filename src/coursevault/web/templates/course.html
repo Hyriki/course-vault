@@ -1,5 +1,6 @@
-{% extends "base.html" %}{% from "_files.html" import type_folders %}{% block title %}{{ name }} · CourseVault{% endblock %}{% block content %}
-<p class="muted"><a href="/library">Kho lưu trữ</a> › {{ info.folder }} › {{ info.semester }}</p>
+{% extends "base.html" %}{% from "_files.html" import type_folders, zip_button %}{% block title %}{{ name }} · CourseVault{% endblock %}{% block content %}
+<p class="muted"><a href="/library">Archive</a> › {{ info.folder }} › {{ info.semester }}</p>
 <h1>{{ name }}</h1>
-<div class="card">{% if types %}{{ type_folders(types) }}{% else %}<p class="muted">Chưa có file nào.</p>{% endif %}</div>
+{% if types %}<p>{{ zip_button('course_id=' ~ course_id) }}</p>{% endif %}
+<div class="card">{% if types %}{{ type_folders(types, 'course_id=' ~ course_id) }}{% else %}<p class="muted">Chưa có file nào.</p>{% endif %}</div>
 {% endblock %}
