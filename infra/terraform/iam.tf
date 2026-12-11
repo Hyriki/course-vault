@@ -116,6 +116,11 @@ resource "aws_iam_role_policy" "web" {
       # read archives; write accounts, invites (sign-up is a transaction of Put/Update) and scan throttling
       { Effect = "Allow", Action = concat(local.ddb_read, local.ddb_write, ["dynamodb:ConditionCheckItem"]), Resource = local.table_arns },
       { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/users/*" },
+      # "Delete my archive" (purge.py): every version under users/<u>/, and that user's table items
+      { Effect = "Allow", Action = ["s3:DeleteObject", "s3:DeleteObjectVersion"], Resource = "${aws_s3_bucket.archive.arn}/users/*" },
+      { Effect = "Allow", Action = ["s3:ListBucketVersions"], Resource = aws_s3_bucket.archive.arn,
+      Condition = { StringLike = { "s3:prefix" = ["users/*"] } } },
+      { Effect = "Allow", Action = ["dynamodb:DeleteItem", "dynamodb:BatchWriteItem"], Resource = local.table_arns },
       # each user's LMS key: created when they link, replaced on re-link, deleted on unlink
       { Effect = "Allow", Action = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DeleteSecret",
       "secretsmanager:TagResource", "secretsmanager:DescribeSecret"], Resource = local.user_secrets },

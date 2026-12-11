@@ -18,5 +18,13 @@
 {% for s in scans %}<tr><td class="muted">{{ s.sk }}</td><td>{{ s.courses }}</td><td>{{ s.new }}</td><td>{{ s.changed }}</td><td>{{ s.removed }}</td><td>{{ s.seconds }}</td></tr>{% endfor %}</table></div>
 <div class="card"><h2>Your account</h2>
 <p>Signed in as <b>{{ account.moodle_name }}</b> ({{ account.moodle_login }}) through BK-LMS. CourseVault username: <code>{{ account.username }}</code>.</p>
-<form method="post" action="/unlink"><button>Unlink: delete my stored LMS key and stop scanning</button></form></div>
+<form method="post" action="/unlink"><button>Unlink: delete my stored LMS key and stop scanning</button></form>
+<h3>Delete my archive</h3>
+{% if request.query_params.get('delete') == 'confirm' %}<p class="error">Type your username exactly to confirm.</p>{% endif %}
+{% if request.query_params.get('delete') == 'error' %}<p class="error">Deleting failed part way. Try again; it continues where it stopped.</p>{% endif %}
+<p class="muted">Deletes every archived file and every version, your scan history and watch progress, your account and your
+stored LMS key. This cannot be undone. Download anything you want to keep first.</p>
+<form method="post" action="/delete-archive" onsubmit="return confirm('Delete your whole archive? This cannot be undone.')">
+<input name="confirm" placeholder="type {{ account.username }} to confirm" autocomplete="off" required>
+<button class="danger">Delete my archive</button></form></div>
 {% endblock %}

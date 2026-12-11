@@ -5,6 +5,7 @@
 #   ./coursevault up --domain vault.example.net    same, on your own domain (DNS at any registrar)
 #   ./coursevault status    address and what is running
 #   ./coursevault down      delete everything from AWS, including the archive (asks first)
+#   ./coursevault delete-user m35223   delete one user's archive, account and LMS key (asks first)
 #
 # Needs: AWS CLI v2 signed in to the project (aws login --region ap-southeast-2), Terraform >= 1.6,
 # Docker Desktop running. Add -y to skip the "are you sure" question on up.
@@ -198,7 +199,37 @@ down() {
   say "CourseVault is removed. Nothing from it is billed any more."
 }
 
+delete_user() {
+  local user="$1"
+  echo "$user" | grep -Eq '^m[0-9]+$' || fail "Give the CourseVault username, e.g. ./coursevault delete-user m35223 (shown on that user's home page)."
+  check_tools
+  [ -f "$TF/terraform.tfstate" ] || fail "Nothing deployed from this folder yet."
+  echo
+  echo "This deletes $user's whole archive (every file and version), account and stored LMS key. It cannot be undone."
+  [ "$(ask "Type $user to continue:")" = "$user" ] || { echo "Cancelled."; exit 0; }
+
+  say "Running the delete as a one-off task (web task role)"
+  local net task code
+  net=$(aws ecs describe-services --cluster "$NAME" --services web \
+    --query 'services[0].networkConfiguration.awsvpcConfiguration.{s:subnets,g:securityGroups}' --output json)
+  net=$(echo "$net" | tr -d ' \n' | sed -e 's/"s":/"subnets":/' -e 's/"g":/"securityGroups":/')
+  task=$(aws ecs run-task --cluster "$NAME" --task-definition "$NAME-web" --launch-type FARGATE --count 1 \
+    --network-configuration "{\"awsvpcConfiguration\":${net%\}},\"assignPublicIp\":\"ENABLED\"}}" \
+    --overrides "{\"containerOverrides\":[{\"name\":\"web\",\"command\":[\"python\",\"-m\",\"coursevault.purge\",\"$user\"]}]}" \
+    --started-by coursevault-cli --query 'tasks[0].taskArn' --output text)
+  [ -n "$task" ] && [ "$task" != None ] || fail "Could not start the task."
+  echo "Task ${task##*/} started, waiting for it to finish (1-2 min)"
+  aws ecs wait tasks-stopped --cluster "$NAME" --tasks "$task"
+  code=$(aws ecs describe-tasks --cluster "$NAME" --tasks "$task" --query 'tasks[0].containers[0].exitCode' --output text)
+  aws logs get-log-events --log-group-name "/ecs/$NAME/web" --log-stream-name "web/web/${task##*/}" \
+    --query 'events[].message' --output text 2>/dev/null | tr '\t' '\n' | grep -v '^{' || true
+  [ "$code" = 0 ] || fail "Delete task exited with $code. Run the same command again; it continues where it stopped."
+  say "$user is deleted"
+}
+
 cmd="${1:-help}"; shift || true
+TARGET_USER=""
+[ "$cmd" = delete-user ] && { TARGET_USER="${1:-}"; shift || true; }
 DOMAIN=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -214,5 +245,6 @@ case "$cmd" in
   up) up ;;
   status) status ;;
   down) down ;;
-  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  delete-user) delete_user "$TARGET_USER" ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -155,3 +155,39 @@ def test_semesters_and_library_folders(aws, monkeypatch):
     assert "📁 Slide" in os_part and "📁 Code &amp; nén" in os_part
     page = c.get("/course/3").text
     assert "📁 Slide" in page and "os.pptx" in page
+
+
+def test_delete_my_archive_removes_only_that_user(aws, monkeypatch):
+    from coursevault.purge import purge_user
+    accounts, vault = setup(aws, monkeypatch)
+    monkeypatch.setattr(web, "purge", lambda user, v: purge_user(user, "coursevault", "archive", v,
+                                                                  aws["ddb"], aws["s3"]))
+    alice, bob = TestClient(web.app), TestClient(web.app)
+    login(alice, ALICE_KEY)
+    login(bob, BOB_KEY)
+    for user in ("m42", "m77"):
+        seed(Store("coursevault", aws["ddb"], user=user))
+        for body in (b"v1", b"v2"):  # two versions of the same key
+            aws["s3"].put_object(Bucket="archive", Key=f"users/{user}/courses/C/a.pdf", Body=body)
+    aws["s3"].delete_object(Bucket="archive", Key="users/m42/courses/C/a.pdf")  # plus a delete marker
+    assert int(aws["ddb"].Table("coursevault").get_item(Key={"pk": "ACCOUNTS", "sk": "#COUNT"})["Item"]["n"]) == 2
+
+    # wrong confirmation does nothing
+    r = alice.post("/delete-archive", data={"confirm": "m77"}, follow_redirects=False)
+    assert r.headers["location"] == "/?delete=confirm" and accounts.get("m42")
+
+    r = alice.post("/delete-archive", data={"confirm": "m42"}, follow_redirects=False)
+    assert r.headers["location"] == "/login?deleted=1"
+    assert accounts.get("m42") is None and vault.get("m42") is None
+    assert accounts.usernames() == ["m77"]
+    assert int(aws["ddb"].Table("coursevault").get_item(Key={"pk": "ACCOUNTS", "sk": "#COUNT"})["Item"]["n"]) == 1
+    left = [i["pk"] for i in aws["ddb"].Table("coursevault").scan()["Items"]]
+    assert not any(pk.startswith("U#m42#") for pk in left) and any(pk.startswith("U#m77#") for pk in left)
+    versions = aws["s3"].list_object_versions(Bucket="archive", Prefix="users/")
+    keys = [v["Key"] for v in versions.get("Versions", []) + versions.get("DeleteMarkers", [])]
+    assert keys == ["users/m77/courses/C/a.pdf"] * 2
+    assert alice.get("/", follow_redirects=False).headers["location"] == "/login"  # signed out
+
+    # bob is untouched; running the purge again is harmless
+    assert "a.pdf" in bob.get("/").text and vault.get("m77") == BOB_KEY
+    assert purge_user("m42", "coursevault", "archive", vault, aws["ddb"], aws["s3"])["objects"] == 0

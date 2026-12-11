@@ -19,6 +19,7 @@ from ..accounts import AccountError, Accounts, TokenVault, parse_lms_key
 from ..config import settings
 from ..log import log_event
 from ..moodle import Moodle, MoodleError, TokenInvalid
+from ..purge import purge_user
 from ..store import Store
 from .auth import check_same_origin, install, require_user
 
@@ -113,6 +114,25 @@ def unlink(request: Request, user: str = Depends(require_user), accounts: Accoun
     log_event("lms_unlinked", username=user)
     request.session.clear()
     return RedirectResponse("/login?unlinked=1", status_code=303)
+
+
+def purge(user: str, vault: TokenVault) -> dict:  # replaced in tests
+    return purge_user(user, settings().table, settings().bucket, vault)
+
+
+@app.post("/delete-archive", dependencies=[Depends(check_same_origin)])
+def delete_archive(request: Request, confirm: str = Form(""), user: str = Depends(require_user),
+                   vault: TokenVault = Depends(get_vault)):
+    """Delete this user's whole archive (all files and versions), the account and the LMS key. No undo."""
+    if confirm.strip() != user:
+        return RedirectResponse("/?delete=confirm", status_code=303)
+    try:
+        purge(user, vault)
+    except Exception as e:
+        log_event("purge_failed", username=user, error=str(e)[:500])
+        return RedirectResponse("/?delete=error", status_code=303)
+    request.session.clear()
+    return RedirectResponse("/login?deleted=1", status_code=303)
 
 
 @app.get("/healthz")

@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block title %}Sign in with BK-LMS · CourseVault{% endblock %}{% block content %}
 <div class="card"><h2>Sign in with your BK-LMS account</h2>
+{% if request.query_params.get('deleted') %}<p class="note">Your archive, account and LMS key were deleted.</p>{% endif %}
 {% if request.query_params.get('unlinked') %}<p class="note">Your LMS key was deleted and scans stopped. Sign in again any time to resume.</p>{% endif %}
 <p>CourseVault keeps a private copy of every file in <b>your</b> BK-LMS courses, with every version. There is no
 separate password: you sign in by giving CourseVault your BK-LMS <b>mobile app key</b> (the same kind the official
