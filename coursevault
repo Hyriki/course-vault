@@ -5,7 +5,7 @@
 #   ./coursevault up --domain vault.example.net    same, on your own domain (DNS at any registrar)
 #   ./coursevault status    address and what is running
 #   ./coursevault down      delete everything from AWS, including the archive (asks first)
-#   ./coursevault delete-user m35223   delete one user's archive, account and LMS key (asks first)
+#   ./coursevault delete-user m12345   delete one user's archive, account and LMS key (asks first)
 #
 # Needs: AWS CLI v2 signed in to the project (aws login --region ap-southeast-2), Terraform >= 1.6,
 # Docker Desktop running. Add -y to skip the "are you sure" question on up.
@@ -65,7 +65,7 @@ tfvar_set() {
   mv "$tmp" "$TF/terraform.tfvars"
 }
 
-# Host as most registrars want it: the name without the zone (vault.hyrikistudio.id.vn -> vault).
+# Host as most registrars want it: the name without the zone (vault.example.id.vn -> vault).
 # Guesses the zone as the last 2 labels, or 3 for Vietnamese second levels like .id.vn / .com.vn.
 short_host() {
   local name="$1" zone
@@ -201,7 +201,7 @@ down() {
 
 delete_user() {
   local user="$1"
-  echo "$user" | grep -Eq '^m[0-9]+$' || fail "Give the CourseVault username, e.g. ./coursevault delete-user m35223 (shown on that user's home page)."
+  echo "$user" | grep -Eq '^m[0-9]+$' || fail "Give the CourseVault username, e.g. ./coursevault delete-user m12345 (shown on that user's home page)."
   check_tools
   [ -f "$TF/terraform.tfstate" ] || fail "Nothing deployed from this folder yet."
   echo

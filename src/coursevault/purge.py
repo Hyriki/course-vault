@@ -3,7 +3,7 @@
 Used by the "Delete my archive" button (web service) and by the admin command
 `./coursevault delete-user m<id>`, which runs this module as a one-off task with the web task's role:
 
-    python -m coursevault.purge m35223
+    python -m coursevault.purge m12345
 
 Order matters: the LMS key and the account go first, so a scheduled scan or a queued download
 that starts afterwards finds no key and stops instead of writing new data for a deleted user.

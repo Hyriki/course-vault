@@ -98,7 +98,7 @@ python -m pytest -q          # 16 tests; the media test also needs `brew install
 ./coursevault up        # checks tools and AWS sign-in, builds and pushes the images, creates everything, prints the address
 ./coursevault status    # address and running tasks
 ./coursevault down      # deletes everything from AWS, including the archive (asks you to type "delete")
-./coursevault delete-user m35223   # deletes one user's archive (all versions), account and LMS key
+./coursevault delete-user m12345   # deletes one user's archive (all versions), account and LMS key
 # Each user can also do this themselves: home page > "Delete my archive" (type the username to confirm).
 ```
 The first `up` asks for an email for alerts and writes `infra/terraform/terraform.tfvars`; it takes about 15-30

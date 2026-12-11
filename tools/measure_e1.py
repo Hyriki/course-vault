@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """E1 backfill numbers for one user's most recent scan, from what CourseVault already records.
 
-    python3 tools/measure_e1.py m35223
+    python3 tools/measure_e1.py m12345
 
 Needs only Python 3 and the AWS CLI signed in to the project (aws login --region ap-southeast-2).
 Run it after the download queue is empty (./coursevault status shows downloader running 0, or the
